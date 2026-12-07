@@ -3,6 +3,7 @@ from bench.harness import ProviderError
 
 from .appstore import CALL_METHODS, InUse
 from .endpoints import list_models
+from . import review
 from .router import ROUTER
 
 
@@ -17,6 +18,8 @@ def with_batch_status(ctx, exp):
     for b in (exp or {}).get("batches", []):
         row = ctx.store.batch(b["batch_id"])
         b["status"] = row["status"] if row else None
+    if exp is not None:
+        exp.update(review.counts(ctx, exp))
     return exp
 
 

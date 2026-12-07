@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from bench.store import Store
 
-from . import routes_app, routes_runs, runner  # noqa: F401  (importing routes_app registers the endpoint and experiment routes; runner starts the workers)
+from . import routes_app, routes_review, routes_runs, runner  # noqa: F401  (importing the routes_* modules registers their routes; runner starts the workers)
 from .appstore import AppStore
 from .probe import PROBE_VERSION
 from .probe_jobs import ProbeJobs  # also registers the probe routes
