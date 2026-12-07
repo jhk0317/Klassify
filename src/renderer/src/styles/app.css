@@ -22,6 +22,7 @@
 a.hd-item:not(.hd-cur):hover { color: var(--ink); }
 .hd-item.hd-cur { background: var(--ink); color: var(--inv); font-weight: 600; }
 .hd-item.hd-off { color: var(--ink3); }
+.hd-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 1px 6px; border-radius: var(--r-pill); background: var(--badge); color: var(--onbadge); font-size: 12px; font-weight: 600; line-height: 16px; text-align: center; }
 
 
 .banner { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 32px; background: var(--fill); color: var(--ink2); font-size: 14px; line-height: 1.5; }

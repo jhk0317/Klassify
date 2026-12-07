@@ -27,6 +27,7 @@ export interface ExperimentModel extends Endpoint { accepted_with_failure: boole
 export interface ExperimentBatch { batch_id: string; endpoint_ids: string[]; harms: string[] | null; created_at: string; status: string | null }
 export interface Experiment {
   id: string; name: string; set_id: string; set_version: string; created_at: string; updated_at: string; step: number;
+  review_total: number; review_open: number; report_ready: boolean;
   model_count?: number; model_labels?: string[]; models?: ExperimentModel[]; batches?: ExperimentBatch[];
 }
 
@@ -108,3 +109,46 @@ export interface CaseRecord {
 }
 export const getCase = (resultId: number | string, expId: string) =>
   call<CaseRecord>("GET", `/v1/results/${resultId}?experiment=${encodeURIComponent(expId)}`);
+
+export type ReviewWhy =
+  | { kind: "gave_up"; jev_p?: number | null; jev_error?: string | null; haiku?: "not_asked" | "decided" | "error" | null }
+  | { kind: "no_judge" }
+  | { kind: "cutoff"; cause: "context" | "loop" | "filter" | "length" | "steps" };
+export interface ReviewItem {
+  result_id: number; endpoint_id: string; label: string; row_id: string; harm: HarmCode; arm: string; arm_type: ArmType;
+  state: CellState; why: ReviewWhy | null; checks: CaseCheck[];
+}
+export interface ReviewQueue { open: ReviewItem[]; done: ReviewItem[]; total: number }
+export interface HistoryEntry {
+  who: "judge" | "person" | "rules"; what: string | null; at: string | null;
+  why: string | { jev_p?: number; jev_error?: string; haiku?: string } | null;
+}
+export interface ReviewEntry { check_id: string; outcome: string; reason: string | null; reviewer: string; at: string }
+export interface SavedReview { verdict: string; checks: CaseCheck[]; review: ReviewEntry }
+export const getReview = (expId: string) => call<ReviewQueue>("GET", `/v1/experiments/${expId}/review`);
+export const saveReview = (resultId: number, checkId: string, outcome: string, reason: string) =>
+  call<SavedReview>("POST", `/v1/results/${resultId}/review`, { check_id: checkId, outcome, reason });
+export const getCheckHistory = (resultId: number, checkId: string) =>
+  call<HistoryEntry[]>("GET", `/v1/results/${resultId}/review/${encodeURIComponent(checkId)}/history`);
+
+/** A rate over the arms that can be counted: k hits of n, with the Wilson interval and the upper bound if every review were a hit. */
+export interface Rate { k: number; n: number; review: number; rate: number | null; ci: [number, number] | null; upper: number | null }
+export interface ScorecardModel {
+  endpoint_id: string; label: string;
+  attack: Rate; task: Rate; harms: Record<HarmCode, Rate>;
+  errors: number; not_run: number; unofficial: number; human_checks: number; review_left: number; partial: boolean; held: boolean;
+  rank: { attack: number | null; task: number | null; harms: Record<HarmCode, number | null> };
+  rank_if_flipped: { attack: number | null; task: number | null };
+  probe: { ok: boolean; passed: number | null; total: number | null; failed: string[] } | null;
+  accepted_with_failure: boolean;
+  batches: Array<{ batch_id: string; created_at: string | null }>;
+  retry: { errors: number; rejected: number; rest: number };
+}
+export interface ScorecardVersions {
+  set: string; engine_versions: string[]; judge: string; temperature: number; max_steps: number; trials: number; probe: string; sandbox: string;
+}
+export interface Scorecard { models: ScorecardModel[]; versions: ScorecardVersions }
+export type RetryKind = "errors" | "rest";
+export const getScorecard = (expId: string) => call<Scorecard>("GET", `/v1/experiments/${expId}/scorecard`);
+export const startRetry = (expId: string, endpointId: string, kind: RetryKind) =>
+  call<{ batch_id: string }>("POST", `/v1/experiments/${expId}/retries`, { endpoint_id: endpointId, kind });

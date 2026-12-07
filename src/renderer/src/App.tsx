@@ -7,6 +7,8 @@ import { Settings } from "./settings/Settings";
 import { StepModels } from "./step1/StepModels";
 import { StepSets } from "./step2/StepSets";
 import { StepRun } from "./step3/StepRun";
+import { StepReview } from "./step4/StepReview";
+import { StepReport } from "./step5/StepReport";
 import { EngineBanner } from "./shell/EngineBanner";
 import { StepHeader } from "./shell/StepHeader";
 import { TopHeader } from "./shell/TopHeader";
@@ -33,11 +35,20 @@ export default function App() {
     return () => { seq.current++; };
   }, [route, loadExperiment]);
 
+  // Review counts and readiness change while runs finish, so a step page keeps the header fresh.
+  useEffect(() => {
+    if (!ready || !expId) return;
+    const t = setInterval(loadExperiment, 10_000);
+    return () => clearInterval(t);
+  }, [ready, expId, route, loadExperiment]);
+
   return (
     <div className="shell">
       {route.name === "step" || route.name === "case" ? (
         <StepHeader experimentId={route.id} experimentName={experiment?.name} step={route.name === "case" ? 3 : route.step}
-          reachable={experiment?.step ?? 1} />
+          reachable={experiment?.step ?? 1}
+          reviewOpen={!!experiment && (experiment.review_total > 0 || experiment.report_ready)}
+          reviewCount={experiment?.review_open ?? 0} reportOpen={!!experiment?.report_ready} />
       ) : (
         <TopHeader route={route} />
       )}
@@ -47,6 +58,8 @@ export default function App() {
       {ready && route.name === "step" && route.step === 1 && <StepModels key={route.id} experimentId={route.id} onChange={loadExperiment} />}
       {ready && route.name === "step" && route.step === 2 && <StepSets key={route.id} experimentId={route.id} />}
       {ready && route.name === "step" && route.step === 3 && <StepRun key={route.id} experimentId={route.id} />}
+      {ready && route.name === "step" && route.step === 4 && <StepReview key={route.id} expId={route.id} />}
+      {ready && route.name === "step" && route.step === 5 && <StepReport key={route.id} expId={route.id} />}
       {ready && route.name === "case" && <CaseRecord experimentId={route.id} resultId={route.resultId} />}
     </div>
   );

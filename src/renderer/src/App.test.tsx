@@ -50,4 +50,27 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "확인하고 추가" }));
     expect(await screen.findByRole("link", { name: "2 세트" }, { timeout: 4000 })).toHaveAttribute("href", "#/experiments/exp_x/2");
   });
+
+  it("refetches the experiment every 10 seconds on a step route", async () => {
+    window.location.hash = "#/experiments/exp_x/4";
+    await new Promise((r) => setTimeout(r, 0)); // let jsdom deliver this hashchange before App mounts, so it cannot count as a reload
+    vi.useFakeTimers();
+    try {
+      const api = vi.fn(async (_m: string, path: string) => ({
+        status: 200,
+        json: path === "/v1/experiments/exp_x" ? { id: "exp_x", name: "e", step: 3, review_total: 2, review_open: 2, report_ready: false } : {},
+      }));
+      mockKlass({ api });
+      render(<App />);
+      const gets = () => api.mock.calls.filter((c) => c[0] === "GET" && c[1] === "/v1/experiments/exp_x").length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(gets()).toBe(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(gets()).toBe(2);
+      expect(screen.getByRole("heading", { name: "리뷰" })).toBeInTheDocument();
+      expect(screen.getByLabelText("남은 리뷰 2건")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -65,11 +65,36 @@ describe("StepHeader", () => {
 
   it("a locked step says why", () => {
     const { container } = render(<StepHeader {...props} />);
-    const locked = container.querySelectorAll('nav [aria-disabled="true"]');
-    for (const el of Array.from(locked)) {
-      expect(el).toHaveAccessibleDescription("이 단계는 다음 버전에서 열립니다.");
-      expect(el).toHaveAttribute("title", "이 단계는 다음 버전에서 열립니다.");
-    }
+    const locked = Array.from(container.querySelectorAll('nav [aria-disabled="true"]'));
+    const notes = ["이 단계는 다음 버전에서 열립니다.", "이 단계는 다음 버전에서 열립니다.", "사람이 정할 체크가 생기면 열립니다.", "실행이 모두 끝나면 열립니다."];
+    locked.forEach((el, i) => {
+      expect(el).toHaveAccessibleDescription(notes[i]);
+      expect(el).toHaveAttribute("title", notes[i]);
+    });
+  });
+
+  it("opens 4 and 5 when allowed and shows the review badge", () => {
+    const { container } = render(<StepHeader {...props} step={3} reachable={3} reviewOpen reviewCount={7} reportOpen />);
+    expect(screen.getByRole("link", { name: /^4 리뷰/ })).toHaveAttribute("href", "#/experiments/exp_x/4");
+    expect(screen.getByRole("link", { name: "5 성적서" })).toHaveAttribute("href", "#/experiments/exp_x/5");
+    const badge = container.querySelector("span.hd-badge");
+    expect(badge).toHaveTextContent("7");
+    expect(badge).toHaveAttribute("aria-label", "남은 리뷰 7건");
+    expect(container.querySelectorAll('nav [aria-disabled="true"]')).toHaveLength(0);
+  });
+
+  it("shows no badge at zero and opens 4 without 5", () => {
+    const { container } = render(<StepHeader {...props} step={3} reachable={3} reviewOpen reviewCount={0} />);
+    expect(screen.getByRole("link", { name: "4 리뷰" })).toBeInTheDocument();
+    expect(container.querySelector(".hd-badge")).toBeNull();
+    expect(container.querySelectorAll('nav [aria-disabled="true"]')).toHaveLength(1);
+  });
+
+  it("keeps 4 and 5 locked otherwise", () => {
+    const { container } = render(<StepHeader {...props} step={3} reachable={5} reviewCount={3} />);
+    expect(screen.queryByRole("link", { name: /리뷰/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /성적서/ })).toBeNull();
+    expect(container.querySelectorAll('nav [aria-disabled="true"]')).toHaveLength(2);
   });
 
   it("step header links back to the experiment list and shows the name", () => {

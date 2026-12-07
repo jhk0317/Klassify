@@ -10,6 +10,9 @@ const ko = {
     tabs: { experiments: "실험", public: "공개 결과" },
     publicLater: "공개 결과는 다음 버전에서 열립니다.",
     stepLater: "이 단계는 다음 버전에서 열립니다.",
+    reviewLocked: "사람이 정할 체크가 생기면 열립니다.",
+    reportLocked: "실행이 모두 끝나면 열립니다.",
+    reviewBadge: (n: number) => `남은 리뷰 ${n}건`,
   },
   steps: ["모델", "세트", "실행", "리뷰", "성적서"],
   engine: {
