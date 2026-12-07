@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
@@ -28,8 +32,6 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
       # A tag that differs from package.json stops the release before anything is built.
       - name: Check the tag against package.json
         if: startsWith(github.ref, 'refs/tags/v')
@@ -41,32 +43,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      # Building the app needs Xcode 26 or newer (actool, for the icon). Pick the newest one installed, or fail.
       - name: Select Xcode 26 or newer
-        run: |
-          set -eu
-          best=""
-          best_ver=""
-          for app in /Applications/Xcode_*.app; do
-            [ -d "$app" ] || continue
-            ver="${app#/Applications/Xcode_}"
-            ver="${ver%.app}"
-            major="${ver%%.*}"
-            case "$major" in ""|*[!0-9]*) continue ;; esac
-            [ "$major" -ge 26 ] || continue
-            if [ -z "$best" ] || [ "$(printf "%s\n%s\n" "$best_ver" "$ver" | sort -V | tail -n 1)" = "$ver" ]; then
-              best="$app"
-              best_ver="$ver"
-            fi
-          done
-          if [ -z "$best" ]; then
-            echo "No Xcode 26 or newer is installed on this runner" >&2
-            exit 1
-          fi
-          sudo xcode-select -s "$best/Contents/Developer"
-          echo "Selected $best"
-          xcodebuild -version
-          actool --version >/dev/null
+        run: bash scripts/select_xcode.sh
       - run: npm ci
       - name: Decode the App Store Connect API key
         env:
@@ -87,6 +65,8 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
           ARCH: ${{ matrix.arch }}
         run: npm run package:mac -- --arch "$ARCH" --sign
+      - name: Delete the API key
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
       - name: Locate the dmg
         id: dmg
         env:
@@ -127,7 +107,9 @@ jobs:
           name: Klassify-${{ matrix.arch }}
           path: ${{ steps.dmg.outputs.path }}
           if-no-files-found: error
-      - name: Delete the API key
+          retention-days: 14
+          compression-level: 0
+      - name: Delete the API key (fallback when an earlier step failed)
         if: always()
         run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
@@ -151,6 +133,7 @@ jobs:
         run: |
           set -eu
           version="${GITHUB_REF_NAME#v}"
+          sed "s/{{VERSION}}/$version/g" .github/release-notes.md > "$RUNNER_TEMP/release-notes.md"
           cd release-files
           arm="Klassify-${version}-arm64.dmg"
           x64="Klassify-${version}-x64.dmg"
@@ -158,4 +141,4 @@ jobs:
           shasum -a 256 "$arm" "$x64" > SHA256SUMS.txt
           cat SHA256SUMS.txt
           cd ..
-          gh release create "$GITHUB_REF_NAME" --draft --title "Klassify $GITHUB_REF_NAME" --notes-file .github/release-notes.md "release-files/$arm" "release-files/$x64" release-files/SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --draft --title "Klassify $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" "release-files/$arm" "release-files/$x64" release-files/SHA256SUMS.txt
