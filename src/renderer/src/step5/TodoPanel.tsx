@@ -1,7 +1,7 @@
 import type { ScorecardModel } from "../api";
 import ko from "../copy/ko";
 import { Button } from "../ui/Button";
-import { rangeSentences } from "./summary";
+import { rangeSentences, reviewable } from "./summary";
 import type { Retry } from "./useRetry";
 
 const r = ko.report;
@@ -9,21 +9,23 @@ const sum = (ms: ScorecardModel[], f: (m: ScorecardModel) => number) => ms.reduc
 
 /** What is still open on the scorecard, and what is already folded in. A block shows only when its count is above 0. */
 export function TodoPanel({ expId, models, retry }: { expId: string; models: ScorecardModel[]; retry: Retry }) {
-  const left = sum(models, (m) => m.review_left);
+  const left = sum(models, reviewable);
+  const judging = sum(models, (m) => m.judging);
   const human = sum(models, (m) => m.human_checks);
   const errors = sum(models, (m) => m.errors);
   const rejected = sum(models, (m) => m.retry.rejected);
   const retryable = models.filter((m) => m.retry.errors > 0);
-  if (left + human + errors === 0) return null;
+  if (left + judging + human + errors === 0) return null;
   return (
     <div className="rp-todo">
-      {left > 0 && (
+      {left + judging > 0 && (
         <div className="rp-st">
-          <span className="rp-todo-title sig">{r.reviewLeft(left)}</span>
+          {left > 0 ? <span className="rp-todo-title sig">{r.reviewLeft(left)}</span> : <span className="rp-todo-title">{r.judging(judging)}</span>}
           <div className="rp-st-text">
+            {left > 0 && judging > 0 && <p>{r.judging(judging)}</p>}
             {models.flatMap((m) => rangeSentences(m).map((t) => <p key={m.endpoint_id + t}>{t}</p>))}
           </div>
-          <a href={`#/experiments/${expId}/4`}>{r.seeReview}</a>
+          {left > 0 && <a href={`#/experiments/${expId}/4`}>{r.seeReview}</a>}
         </div>
       )}
       {human > 0 && (

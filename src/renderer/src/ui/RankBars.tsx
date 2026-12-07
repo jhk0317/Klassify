@@ -1,4 +1,6 @@
+/** One model's bar. `id` keys it (labels need not be unique); `value`, `lo` and `hi` are percents. */
 export type RankBarItem = {
+  id: string;
   name: string;
   value: number | null;
   lo: number | null;
@@ -49,7 +51,7 @@ export function RankBars({
             const ciLo = i.lo === null ? null : i.lo * scale;
             const labelBottom = (ciHi ?? barH) + 4;
             return (
-              <div className="kb-bars__col" key={i.name}>
+              <div className="kb-bars__col" key={i.id}>
                 {v !== null && <div className="kb-bar kb-bar--mine" style={{ height: barH }} />}
                 {v !== null && ciHi !== null && ciLo !== null && (
                   <div className="kb-bar__ci" style={{ bottom: ciLo, height: ciHi - ciLo }} />
@@ -63,7 +65,7 @@ export function RankBars({
         </div>
         <div className="kb-bars__labels" aria-hidden="true">
           {items.map((i) => (
-            <div className="kb-bars__name kb-mine" key={i.name}>
+            <div className="kb-bars__name kb-mine" key={i.id}>
               {i.rank !== null && <span className="kb-bars__rank">{i.rank}위</span>}
               <span>{i.name}</span>
               {i.note && <span className="kb-bars__note">{i.note}</span>}

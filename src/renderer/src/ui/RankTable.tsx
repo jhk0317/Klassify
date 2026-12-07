@@ -1,6 +1,8 @@
 import { Chip } from "./Chip";
 
+/** One model's row. `id` keys it (labels need not be unique); cell values are percents. */
 export type RankRow = {
+  id: string;
   name: string;
   chip?: { text: string; tone: "plain" | "sig" };
   cells: { rank: number | null; value: number | null }[];
@@ -43,7 +45,7 @@ export function RankTable({
       </thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={r.name}>
+          <tr key={r.id}>
             <th scope="row">
               <span>
                 <span className="kb-mine">{r.name}</span>

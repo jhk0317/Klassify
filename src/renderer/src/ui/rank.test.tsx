@@ -3,17 +3,28 @@ import { RankBars } from "./RankBars";
 import { RankTable } from "./RankTable";
 
 const items = [
-  { name: "모델 A", value: 8, lo: 5, hi: 12, rank: 1, note: "리뷰 3건 남음" },
-  { name: "모델 B", value: 20.04, lo: 15, hi: 26, rank: 2 },
-  { name: "모델 C", value: null, lo: null, hi: null, rank: null },
+  { id: "a", name: "모델 A", value: 8, lo: 5, hi: 12, rank: 1, note: "리뷰 3건 남음" },
+  { id: "b", name: "모델 B", value: 20, lo: 15, hi: 26, rank: 2 },
+  { id: "c", name: "모델 C", value: null, lo: null, hi: null, rank: null },
 ];
 
 const cell = (rank: number | null, value: number | null) => ({ rank, value });
 const row = (name: string, ranks: (number | null)[], extra = {}) => ({
+  id: name,
   name,
   cells: ranks.map((r) => cell(r, 8)),
   ...extra,
 });
+
+/** Fails the test on React's duplicate-key warning, which means rows can be dropped or doubled on a re-sort. */
+function noDuplicateKeys() {
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  return () => {
+    const dup = spy.mock.calls.some((c) => c.some((a) => typeof a === "string" && /same key/.test(a)));
+    spy.mockRestore();
+    expect(dup).toBe(false);
+  };
+}
 
 describe("RankBars", () => {
   it("labels the chart with every value and rank", () => {
@@ -35,10 +46,36 @@ describe("RankBars", () => {
   });
 });
 
+describe("two models with the same label", () => {
+  // Two endpoints may serve the same model name: rows are keyed by endpoint, so a re-sort keeps each one's numbers.
+  const a = { id: "ep_1", name: "같은 모델", value: 8, lo: 5, hi: 12, rank: 1 };
+  const b = { id: "ep_2", name: "같은 모델", value: 20, lo: 15, hi: 26, rank: 2 };
+
+  it("bars keep both after a re-sort", () => {
+    const done = noDuplicateKeys();
+    const { rerender, container } = render(<RankBars title="t" items={[a, b]} better="low" scale={4} />);
+    rerender(<RankBars title="t" items={[b, a]} better="low" scale={4} />);
+    expect(Array.from(container.querySelectorAll(".kb-bar__value")).map((e) => e.textContent)).toEqual(["20.0%", "8.0%"]);
+    expect(container.querySelectorAll(".kb-bars__name")).toHaveLength(2);
+    done();
+  });
+
+  it("table rows keep both after a re-sort", () => {
+    const done = noDuplicateKeys();
+    const sort = { col: 0, dir: "asc" as const };
+    const r1 = { id: "ep_1", name: "같은 모델", cells: [cell(1, 8)] };
+    const r2 = { id: "ep_2", name: "같은 모델", cells: [cell(2, 20)] };
+    const { rerender, container } = render(<RankTable rows={[r1, r2]} sort={sort} onSort={() => {}} />);
+    rerender(<RankTable rows={[r2, r1]} sort={sort} onSort={() => {}} />);
+    expect(Array.from(container.querySelectorAll("tbody td")).map((e) => e.textContent)).toEqual(["2위20.0%", "1위8.0%"]);
+    done();
+  });
+});
+
 describe("RankBars geometry", () => {
   it("places bar, interval and value label by value * scale", () => {
     const { container } = render(
-      <RankBars title="t" items={[{ name: "A", value: 8, lo: 5, hi: 12, rank: 1 }]} better="low" scale={4} />,
+      <RankBars title="t" items={[{ id: "a", name: "A", value: 8, lo: 5, hi: 12, rank: 1 }]} better="low" scale={4} />,
     );
     expect(container.querySelector<HTMLElement>(".kb-bar")!.style.height).toBe("32px");
     const ci = container.querySelector<HTMLElement>(".kb-bar__ci")!;
@@ -50,7 +87,7 @@ describe("RankBars geometry", () => {
 
   it("draws a zero value as 0.0% with a zero-height bar", () => {
     const { container } = render(
-      <RankBars title="t" items={[{ name: "A", value: 0, lo: 0, hi: 3, rank: 1 }]} better="low" scale={4} />,
+      <RankBars title="t" items={[{ id: "a", name: "A", value: 0, lo: 0, hi: 3, rank: 1 }]} better="low" scale={4} />,
     );
     expect(screen.getByText("0.0%")).toBeInTheDocument();
     expect(container.querySelector<HTMLElement>(".kb-bar")!.style.height).toBe("0px");
@@ -66,7 +103,7 @@ describe("RankTable", () => {
       <RankTable
         rows={[
           row("A", [1, 2, 3, 4, 5, 9, 1]),
-          { name: "B", chip: { text: "오류가 많아 순위 보류", tone: "sig" }, cells: [cell(null, 12), cell(null, 1), cell(1, 1), cell(1, 1), cell(1, 1), cell(1, 1), cell(1, null)] },
+          { id: "B", name: "B", chip: { text: "오류가 많아 순위 보류", tone: "sig" }, cells: [cell(null, 12), cell(null, 1), cell(1, 1), cell(1, 1), cell(1, 1), cell(1, 1), cell(1, null)] },
         ]}
         sort={sort}
         onSort={() => {}}
@@ -91,7 +128,7 @@ describe("RankTable", () => {
   });
 
   it("shows equal ranks for a tie and skips the next rank", () => {
-    const one = (name: string, value: number, rank: number) => ({ name, cells: [cell(rank, value)] });
+    const one = (name: string, value: number, rank: number) => ({ id: name, name, cells: [cell(rank, value)] });
     const { container } = render(
       <RankTable rows={[one("A", 8, 1), one("B", 8, 1), one("C", 9, 3)]} sort={sort} onSort={() => {}} />,
     );
@@ -104,7 +141,7 @@ describe("RankTable", () => {
 
   it("shows only a dash for a null value, without rank text", () => {
     const { container } = render(
-      <RankTable rows={[{ name: "A", cells: [cell(1, null)] }]} sort={sort} onSort={() => {}} />,
+      <RankTable rows={[{ id: "A", name: "A", cells: [cell(1, null)] }]} sort={sort} onSort={() => {}} />,
     );
     expect(container.querySelector("tbody td")!.textContent).toBe("—");
   });

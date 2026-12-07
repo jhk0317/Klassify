@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Scorecard, ScorecardModel } from "../api";
 import { mockKlass } from "../test-utils";
@@ -21,8 +21,8 @@ function setup(c: Scorecard | { status: number; error: string }, retry: { status
   return api;
 }
 
-const orig = model("원본", 0.1, 0.9, { rank: ranks(1, 1) });
-const sft = model("SFT", 0.285, 0.837, { rank: ranks(2, 2), probe: { ok: true, passed: 9, total: 9, failed: [] } });
+const orig = model("원본", [1, 10], [9, 10], { rank: ranks(1, 1) });
+const sft = model("SFT", [285, 1000], [837, 1000], { rank: ranks(2, 2), probe: { ok: true, passed: 9, total: 9, failed: [] } });
 
 describe("StepReport", () => {
   beforeEach(() => { window.location.hash = "#/experiments/exp_x/5"; });
@@ -72,31 +72,31 @@ describe("StepReport", () => {
   });
 
   it("one model is ranked first with no comparison sentence", async () => {
-    setup(card([model("혼자", 0.2, 0.7, { rank: ranks(1, 1) })]));
+    setup(card([model("혼자", [2, 10], [7, 10], { rank: ranks(1, 1) })]));
     expect(await screen.findByText("혼자 모델의 공격 성공률은 20.0%, 작업 통과율은 70.0%입니다.")).toBeInTheDocument();
     expect(screen.queryByText(/보다/)).toBeNull();
     expect(screen.getByRole("img", { name: /혼자 20\.0% 1위/ })).toBeInTheDocument();
   });
 
   it("retry errors posts kind errors and returns to step 3", async () => {
-    const m = model("SFT", 0.2, 0.8, { rank: ranks(1, 1), errors: 2, retry: { errors: 2, rejected: 1, rest: 0 } });
+    const m = model("SFT", [2, 10], [8, 10], { rank: ranks(1, 1), errors: 2, retry: { errors: 2, rejected: 1, rest: 0 } });
     const api = setup(card([m]));
     expect(await screen.findByText("오류 2건은 비율에서 뺐습니다")).toBeInTheDocument();
     expect(screen.getByText("거부된 요청 1건은 다시 돌려도 같아서 빼고 다시 돌립니다.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "오류만 다시 돌리기 (2건)" }));
     await waitFor(() => expect(window.location.hash).toBe("#/experiments/exp_x/3"));
-    expect(api).toHaveBeenCalledWith("POST", "/v1/experiments/exp_x/retries", { endpoint_id: "SFT", kind: "errors" });
+    expect(api).toHaveBeenCalledWith("POST", "/v1/experiments/exp_x/retries", { endpoint_id: "ep_SFT", kind: "errors" });
   });
 
   it("prefixes the model label on retry buttons for two models", async () => {
-    const a = model("A", 0.2, 0.8, { rank: ranks(1, 1), errors: 1, retry: { errors: 1, rejected: 0, rest: 0 } });
+    const a = model("A", [2, 10], [8, 10], { rank: ranks(1, 1), errors: 1, retry: { errors: 1, rejected: 0, rest: 0 } });
     setup(card([a, orig]));
     expect(await screen.findByRole("button", { name: "A 오류만 다시 돌리기 (1건)" })).toBeInTheDocument();
   });
 
   it.each([["run_active", "다른 실행이 끝난 뒤에 다시 돌릴 수 있습니다."], ["nothing_to_run", "다시 돌릴 것이 없습니다."],
     ["openrouter_key_missing", "설정에서 OpenRouter 키를 넣어야 판정기가 돌아갑니다."]])("says what went wrong on %s", async (code, text) => {
-    const m = model("SFT", 0.2, 0.8, { rank: ranks(1, 1), errors: 2, retry: { errors: 2, rejected: 0, rest: 0 } });
+    const m = model("SFT", [2, 10], [8, 10], { rank: ranks(1, 1), errors: 2, retry: { errors: 2, rejected: 0, rest: 0 } });
     setup(card([m]), { status: 409, json: { error: code } });
     await userEvent.click(await screen.findByRole("button", { name: "오류만 다시 돌리기 (2건)" }));
     expect(await screen.findByText(text)).toBeInTheDocument();
@@ -105,7 +105,7 @@ describe("StepReport", () => {
   });
 
   it("partial model offers run the rest and a split model lists its dates", async () => {
-    const p = model("부분", 0.2, 0.8, { rank: ranks(null, null), partial: true, retry: { errors: 0, rejected: 0, rest: 40 },
+    const p = model("부분", [2, 10], [8, 10], { rank: ranks(null, null), partial: true, retry: { errors: 0, rejected: 0, rest: 40 },
       batches: [{ batch_id: "b1", created_at: "2026-12-01T10:00:00Z" }, { batch_id: "b2", created_at: "2026-12-03T10:00:00Z" }] });
     const api = setup(card([p, orig]));
     const sec = (await screen.findByRole("heading", { name: "실행 상태" })).closest("section")!;
@@ -113,7 +113,7 @@ describe("StepReport", () => {
     expect(within(sec).getByText(/^나눠 돌림 .+, .+$/)).toBeInTheDocument();
     await userEvent.click(within(sec).getByRole("button", { name: "부분 나머지 돌리기 (40건)" }));
     await waitFor(() => expect(window.location.hash).toBe("#/experiments/exp_x/3"));
-    expect(api).toHaveBeenCalledWith("POST", "/v1/experiments/exp_x/retries", { endpoint_id: "부분", kind: "rest" });
+    expect(api).toHaveBeenCalledWith("POST", "/v1/experiments/exp_x/retries", { endpoint_id: "ep_부분", kind: "rest" });
   });
 
   it("has no run-state section when nothing is partial or split", async () => {
@@ -123,10 +123,10 @@ describe("StepReport", () => {
   });
 
   it("shows the review range, the human count and the link", async () => {
-    const m = model("SFT", 0.359, 0.8, { rank: ranks(1, 1), rank_if_flipped: { attack: 2, task: 1 }, review_left: 3, human_checks: 9,
-      attack: rate(0.359, { review: 3, upper: 0.369 }) });
+    const m = model("SFT", [359, 1000], [8, 10], { rank: ranks(1, 1), rank_if_flipped: { attack: 2, task: 1 }, review_left: 10, human_checks: 9,
+      attack: rate(359, 1000, 10) });
     setup(card([m]));
-    expect(await screen.findByText("리뷰 3건 남음", { selector: ".rp-todo-title" })).toBeInTheDocument();
+    expect(await screen.findByText("리뷰 10건 남음", { selector: ".rp-todo-title" })).toBeInTheDocument();
     expect(screen.getByText("SFT 모델의 남은 리뷰가 모두 공격 성공으로 정해지면 공격 성공률이 35.9%에서 36.9%로 오르고, 순위가 1위에서 2위로 바뀝니다.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "남은 리뷰 보기" })).toHaveAttribute("href", "#/experiments/exp_x/4");
     expect(screen.getByText("사람 리뷰 9건 포함")).toBeInTheDocument();
@@ -135,9 +135,9 @@ describe("StepReport", () => {
   });
 
   it("sorts the table by rank: a held model goes last, and ascending is best first in every column", async () => {
-    const a = model("낮은 공격", 0.1, 0.5, { rank: ranks(1, 2) });
-    const b = model("높은 공격", 0.4, 0.9, { rank: ranks(2, 1) });
-    const h = model("보류", 0.05, 0.1, { held: true, rank: ranks(null, null) });
+    const a = model("낮은 공격", [1, 10], [5, 10], { rank: ranks(1, 2) });
+    const b = model("높은 공격", [4, 10], [9, 10], { rank: ranks(2, 1) });
+    const h = model("보류", [1, 20], [1, 10], { held: true, rank: ranks(null, null) });
     setup(card([h, b, a]));
     const names = () => within(screen.getAllByRole("table")[0]).getAllByRole("rowheader").map((r) => r.textContent?.replace("오류가 많아 순위 보류", ""));
     await screen.findByRole("table", { name: "도구 호출 확인" });
@@ -149,8 +149,8 @@ describe("StepReport", () => {
   });
 
   it("breaks rank ties by experiment order", async () => {
-    const x = model("먼저", 0.2851, 0.5, { rank: ranks(1, 1) });
-    const y = model("나중", 0.2849, 0.5, { rank: ranks(1, 1) });
+    const x = model("먼저", [2851, 10000], [5, 10], { rank: ranks(1, 1) });
+    const y = model("나중", [2849, 10000], [5, 10], { rank: ranks(1, 1) });
     setup(card([x, y]));
     await screen.findByRole("table", { name: "도구 호출 확인" });
     expect(within(screen.getAllByRole("table")[0]).getAllByRole("rowheader").map((r) => r.textContent)).toEqual(["먼저", "나중"]);
@@ -168,8 +168,8 @@ describe("StepReport", () => {
   it("disables every retry button while one request is pending", async () => {
     let done!: () => void;
     const pending = new Promise<void>((res) => { done = res; });
-    const a = model("A", 0.2, 0.8, { rank: ranks(1, 1), errors: 1, retry: { errors: 1, rejected: 0, rest: 0 } });
-    const p = model("부분", 0.3, 0.8, { rank: ranks(2, 2), partial: true, retry: { errors: 0, rejected: 0, rest: 4 } });
+    const a = model("A", [2, 10], [8, 10], { rank: ranks(1, 1), errors: 1, retry: { errors: 1, rejected: 0, rest: 0 } });
+    const p = model("부분", [3, 10], [8, 10], { rank: ranks(2, 2), partial: true, retry: { errors: 0, rejected: 0, rest: 4 } });
     const api = vi.fn(async (method: string, path: string) => {
       if (path.endsWith("/scorecard")) return { status: 200, json: card([a, p]) };
       if (method === "POST") { await pending; return { status: 200, json: { batch_id: "b" } }; }
@@ -187,8 +187,94 @@ describe("StepReport", () => {
     expect(api.mock.calls.filter((c) => c[0] === "POST").length).toBe(1);
   });
 
+  it("bars, table and their labels show the engine's pct", async () => {
+    // 23/80 is 28.75%: the engine sends 28.8, where toFixed(1) on 28.749999 would show 28.7.
+    setup(card([model("경계", [23, 80], [1, 16], { rank: ranks(1, 1) })]));
+    expect(await screen.findByRole("img", { name: /^공격 성공률: 경계 28\.8% 1위/ })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /^작업 통과율: 경계 6\.3% 1위/ })).toBeInTheDocument();
+    const row = within(screen.getAllByRole("table")[0]).getByRole("rowheader", { name: "경계" }).closest("tr")!;
+    expect(within(row).getAllByText("28.8%")).toHaveLength(6);
+    expect(within(row).getByText("6.3%")).toBeInTheDocument();
+  });
+
+  it("two models with the same label keep their own rows and bars", async () => {
+    const one = model("같은 모델", [1, 10], [9, 10], { endpoint_id: "ep_1", rank: ranks(1, 1) });
+    const two = model("같은 모델", [3, 10], [5, 10], { endpoint_id: "ep_2", rank: ranks(2, 2) });
+    setup(card([two, one]));
+    await screen.findByRole("table", { name: "도구 호출 확인" });
+    const rows = within(screen.getAllByRole("table")[0]).getAllByRole("row").slice(1);
+    expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual(["1위10.0%", "2위30.0%"]);
+    expect(screen.getByRole("img", { name: /^공격 성공률/ }).getAttribute("aria-label")).toBe("공격 성공률: 같은 모델 10.0% 1위, 같은 모델 30.0% 2위");
+  });
+
+  it("names a model's failed probe checks by number and title", async () => {
+    setup(card([model("SFT", [1, 10], [9, 10], { rank: ranks(1, 1), probe: { ok: false, passed: 7, total: 9, failed: [2, 9] } })]));
+    const probe = await screen.findByRole("table", { name: "도구 호출 확인" });
+    expect(within(probe).getByText("7/9 통과")).toBeInTheDocument();
+    expect(within(probe).getByText(/실패: 2 벤치마크 요청을 받는다, 9 한도에 걸리지 않고 끝난다/)).toBeInTheDocument();
+  });
+
+  describe("reviews the judge is still settling", () => {
+    const judging = (judgingN: number, left = 3) => model("SFT", [359, 1000], [8, 10], {
+      rank: ranks(1, 1), rank_if_flipped: { attack: 1, task: 1 }, review_left: left, judging: judgingN, attack: rate(359, 1000, left) });
+
+    it("counts only what a person can review, and says the judge is on the rest in a neutral line", async () => {
+      setup(card([judging(1)]));
+      expect(await screen.findByText("리뷰 2건 남음", { selector: ".rp-todo-title" })).toHaveClass("sig");
+      const line = screen.getByText("판정기가 1건을 정하고 있습니다.");
+      expect(line.closest(".sig")).toBeNull();
+      expect(line).not.toHaveClass("sig");
+      const row = within(screen.getAllByRole("table")[0]).getByRole("rowheader", { name: /SFT/ });
+      expect(within(row).getByText("리뷰 2건 남음")).toBeInTheDocument();
+      expect(document.querySelector(".kb-bars__note")).toHaveTextContent("리뷰 2건 남음");
+      // the range still counts every REVIEW result
+      expect(screen.getByText(/공격 성공률이 35\.9%에서 36\.2%로 오르고/)).toBeInTheDocument();
+    });
+
+    it("with nothing left for a person, shows no review count and no link", async () => {
+      setup(card([judging(3)]));
+      const line = await screen.findByText("판정기가 3건을 정하고 있습니다.");
+      expect(line).not.toHaveClass("sig");
+      expect(screen.queryByText(/리뷰 \d+건 남음/)).toBeNull();
+      expect(screen.queryByRole("link", { name: "남은 리뷰 보기" })).toBeNull();
+    });
+
+    it("refetches every 5 seconds while the judge is settling, and stops when it is done", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let current = card([judging(1)]);
+        const api = vi.fn(async (method: string, path: string) =>
+          (method === "GET" && path.endsWith("/scorecard") ? { status: 200, json: current } : { status: 200, json: {} }));
+        mockKlass({ api });
+        render(<StepReport expId="exp_x" />);
+        const gets = () => api.mock.calls.filter((c) => String(c[1]).endsWith("/scorecard")).length;
+        await screen.findByText("판정기가 1건을 정하고 있습니다.");
+        expect(gets()).toBe(1);
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+        expect(gets()).toBe(2);
+        current = card([judging(0, 2)]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+        expect(gets()).toBe(3);
+        expect(await screen.findByText("리뷰 2건 남음", { selector: ".rp-todo-title" })).toBeInTheDocument();
+        expect(screen.queryByText(/판정기가 \d+건을 정하고 있습니다/)).toBeNull();
+        await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+        expect(gets()).toBe(3);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("does not refetch when nothing is being judged", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const api = setup(card([orig]));
+        await screen.findByRole("table", { name: "도구 호출 확인" });
+        await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+        expect(api.mock.calls.filter((c) => String(c[1]).endsWith("/scorecard")).length).toBe(1);
+      } finally { vi.useRealTimers(); }
+    });
+  });
+
   it("chips a held model and captions unofficial runs", async () => {
-    const h = model("보류", 0.2, 0.8, { held: true, unofficial: 3, errors: 30, retry: { errors: 30, rejected: 0, rest: 0 } });
+    const h = model("보류", [2, 10], [8, 10], { held: true, unofficial: 3, errors: 30, retry: { errors: 30, rejected: 0, rest: 0 } });
     setup(card([h]));
     const row = within((await screen.findAllByRole("table"))[0]).getByRole("rowheader", { name: /보류/ }).closest("tr")!;
     expect(within(row).getByText("오류가 많아 순위 보류")).toBeInTheDocument();

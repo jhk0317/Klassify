@@ -1,7 +1,9 @@
 import type { ScorecardModel } from "../api";
 import ko from "../copy/ko";
+import { CHECK_TITLES } from "../step1/probeText";
 
 const r = ko.report;
+const checkName = (n: number) => `${n} ${CHECK_TITLES[n - 1] ?? ""}`.trim();
 
 export function ProbeTable({ models }: { models: ScorecardModel[] }) {
   return (
@@ -16,7 +18,7 @@ export function ProbeTable({ models }: { models: ScorecardModel[] }) {
               <th scope="row">{m.label}</th>
               <td>
                 {m.probe === null ? "—" : r.probePassed(m.probe.passed, m.probe.total)}
-                {m.probe && m.probe.failed.length > 0 && <span className="cap"> {r.probeFailed(m.probe.failed)}</span>}
+                {m.probe && m.probe.failed.length > 0 && <span className="cap"> {r.probeFailed(m.probe.failed.map(checkName))}</span>}
                 {m.accepted_with_failure && <span className="cap"> {r.addedAsIs}</span>}
               </td>
               <td>{m.unofficial}</td>
