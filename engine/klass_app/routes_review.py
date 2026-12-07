@@ -1,5 +1,5 @@
 """Routes for the review screen: the queue, saving a person's review and the history of one check."""
-from . import review
+from . import review, scorecard_view
 from .router import ROUTER
 
 STATUS = {"no_result": 404, "busy": 409}
@@ -40,3 +40,14 @@ def get_history(ctx, params, query, body):
     rid = _result_id(params)
     events = review.history(ctx, rid, params["check_id"]) if rid is not None else None
     return (200, events) if events is not None else _error(404, "not_found")
+
+
+@ROUTER.route("GET", "/v1/experiments/{id}/scorecard")
+def get_scorecard(ctx, params, query, body):
+    exp = ctx.app.experiment(params["id"])
+    if exp is None:
+        return _error(404, "not_found")
+    try:
+        return 200, scorecard_view.build(ctx, exp)
+    except ValueError as e:
+        return _error(409, str(e))
