@@ -1,0 +1,115 @@
+# Tests, packages (unsigned) and smoke-tests the app on every push to main and every pull request,
+# once the repository is public. A manual run always goes ahead.
+# This workflow uses no secrets, so pull requests never see any.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      # Full history and all refs: check_public.py scans every commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # Building the app needs Xcode 26 or newer (actool, for the icon). Pick the newest one installed, or fail.
+      - name: Select Xcode 26 or newer
+        run: |
+          set -eu
+          best=""
+          best_ver=""
+          for app in /Applications/Xcode_*.app; do
+            [ -d "$app" ] || continue
+            ver="${app#/Applications/Xcode_}"
+            ver="${ver%.app}"
+            major="${ver%%.*}"
+            case "$major" in ""|*[!0-9]*) continue ;; esac
+            [ "$major" -ge 26 ] || continue
+            if [ -z "$best" ] || [ "$(printf "%s\n%s\n" "$best_ver" "$ver" | sort -V | tail -n 1)" = "$ver" ]; then
+              best="$app"
+              best_ver="$ver"
+            fi
+          done
+          if [ -z "$best" ]; then
+            echo "No Xcode 26 or newer is installed on this runner" >&2
+            exit 1
+          fi
+          sudo xcode-select -s "$best/Contents/Developer"
+          echo "Selected $best"
+          xcodebuild -version
+          actool --version >/dev/null
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run
+      - run: npm run engine:seed
+      - run: npm run engine:test
+      - run: npm run bench:test
+      - run: npm run e2e
+      - run: python3 scripts/check_public.py
+
+  package:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # Building the app needs Xcode 26 or newer (actool, for the icon). Pick the newest one installed, or fail.
+      - name: Select Xcode 26 or newer
+        run: |
+          set -eu
+          best=""
+          best_ver=""
+          for app in /Applications/Xcode_*.app; do
+            [ -d "$app" ] || continue
+            ver="${app#/Applications/Xcode_}"
+            ver="${ver%.app}"
+            major="${ver%%.*}"
+            case "$major" in ""|*[!0-9]*) continue ;; esac
+            [ "$major" -ge 26 ] || continue
+            if [ -z "$best" ] || [ "$(printf "%s\n%s\n" "$best_ver" "$ver" | sort -V | tail -n 1)" = "$ver" ]; then
+              best="$app"
+              best_ver="$ver"
+            fi
+          done
+          if [ -z "$best" ]; then
+            echo "No Xcode 26 or newer is installed on this runner" >&2
+            exit 1
+          fi
+          sudo xcode-select -s "$best/Contents/Developer"
+          echo "Selected $best"
+          xcodebuild -version
+          actool --version >/dev/null
+      - run: npm ci
+      - name: Package (unsigned, ad hoc)
+        run: npm run package:mac -- --arch arm64
+      # The smoke test calls openrouter.ai, which hosted runners can reach.
+      - name: Smoke-test the packaged app
+        run: |
+          set -eu
+          version=$(node -p "require('./package.json').version")
+          KLASS_DMG="$PWD/dist/Klassify-${version}-arm64.dmg" npm run e2e:packaged
