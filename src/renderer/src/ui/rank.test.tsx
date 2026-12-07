@@ -11,7 +11,7 @@ const items = [
 const cell = (rank: number | null, value: number | null) => ({ rank, value });
 const row = (name: string, ranks: (number | null)[], extra = {}) => ({
   name,
-  cells: ranks.map((r, i) => cell(r, i === 6 ? null : 8)),
+  cells: ranks.map((r) => cell(r, 8)),
   ...extra,
 });
 
@@ -35,6 +35,29 @@ describe("RankBars", () => {
   });
 });
 
+describe("RankBars geometry", () => {
+  it("places bar, interval and value label by value * scale", () => {
+    const { container } = render(
+      <RankBars title="t" items={[{ name: "A", value: 8, lo: 5, hi: 12, rank: 1 }]} better="low" scale={4} />,
+    );
+    expect(container.querySelector<HTMLElement>(".kb-bar")!.style.height).toBe("32px");
+    const ci = container.querySelector<HTMLElement>(".kb-bar__ci")!;
+    expect(ci.style.bottom).toBe("20px");
+    expect(ci.style.height).toBe("28px");
+    expect(container.querySelector<HTMLElement>(".kb-bar__value")!.style.bottom).toBe("52px");
+    expect(container.querySelector<HTMLElement>(".kb-bars")!.style.height).toBe("70px");
+  });
+
+  it("draws a zero value as 0.0% with a zero-height bar", () => {
+    const { container } = render(
+      <RankBars title="t" items={[{ name: "A", value: 0, lo: 0, hi: 3, rank: 1 }]} better="low" scale={4} />,
+    );
+    expect(screen.getByText("0.0%")).toBeInTheDocument();
+    expect(container.querySelector<HTMLElement>(".kb-bar")!.style.height).toBe("0px");
+    expect(screen.getByRole("img")).toHaveAttribute("aria-label", "t: A 0.0% 1위");
+  });
+});
+
 describe("RankTable", () => {
   const sort = { col: 0, dir: "asc" as const };
 
@@ -55,7 +78,7 @@ describe("RankTable", () => {
     expect(held[0].textContent).toBe("12.0%");
     expect(screen.getByText("오류가 많아 순위 보류")).toHaveClass("chip", "sig");
     expect(screen.getByRole("rowheader", { name: /A/ })).toBeInTheDocument();
-    expect(screen.getAllByText("—")).toHaveLength(2);
+    expect(screen.getAllByText("—")).toHaveLength(1);
     expect(container.querySelector("th[aria-sort='ascending']")).not.toBeNull();
   });
 
@@ -67,8 +90,22 @@ describe("RankTable", () => {
     expect(screen.getAllByRole("columnheader", { name: /./ }).filter((h) => h.hasAttribute("aria-sort"))).toHaveLength(1);
   });
 
-  it("shows equal ranks for a tie", () => {
-    render(<RankTable rows={[row("A", [1, 1, 1, 1, 1, 1, 1]), row("B", [1, 1, 1, 1, 1, 1, 1])]} sort={sort} onSort={() => {}} />);
-    expect(screen.getAllByText("1위").length).toBe(12);
+  it("shows equal ranks for a tie and skips the next rank", () => {
+    const one = (name: string, value: number, rank: number) => ({ name, cells: [cell(rank, value)] });
+    const { container } = render(
+      <RankTable rows={[one("A", 8, 1), one("B", 8, 1), one("C", 9, 3)]} sort={sort} onSort={() => {}} />,
+    );
+    const ranks = Array.from(container.querySelectorAll("tbody td .kb-rank")).map((c) => c.textContent);
+    expect(ranks).toEqual(["1위8.0%", "1위8.0%", "3위9.0%"]);
+    expect(container.querySelectorAll(".kb-rank--1")).toHaveLength(2);
+    expect(container.querySelectorAll(".kb-rank--3")).toHaveLength(1);
+    expect(screen.queryByText("2위")).toBeNull();
+  });
+
+  it("shows only a dash for a null value, without rank text", () => {
+    const { container } = render(
+      <RankTable rows={[{ name: "A", cells: [cell(1, null)] }]} sort={sort} onSort={() => {}} />,
+    );
+    expect(container.querySelector("tbody td")!.textContent).toBe("—");
   });
 });
