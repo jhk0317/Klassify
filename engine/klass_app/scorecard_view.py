@@ -10,6 +10,11 @@ def _arm_types(store):
             for r in store.rows(seed.SET_ID, seed.SET_VERSION) for a in r["data"]["arms"]}
 
 
+def every_pair(store):
+    """Every (row_id, arm_label) of the set: what a complete run of one model covers."""
+    return set(_arm_types(store))
+
+
 def full(store):
     """How many (row, arm) pairs the set has: what a complete run of one model covers."""
     return len(_arm_types(store))

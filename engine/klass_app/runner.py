@@ -127,8 +127,14 @@ def batch_spec(ctx, endpoint_ids, harms=None, *, rows=None, experiment_id=None):
     return spec, predicted, plan_runs
 
 
-def start_batch(ctx, experiment_id, endpoint_ids, harms=None, *, rows=None):
+def start_batch(ctx, experiment_id, endpoint_ids, harms=None, *, rows=None, pairs=None, kind=None):
+    """With `pairs` (a set of (row_id, arm_label)) only those runs are planned, renumbered from 0; `kind` is recorded."""
+    if pairs is not None:
+        rows = {r for r, _ in pairs}
     spec, plan, runs = batch_spec(ctx, endpoint_ids, harms, rows=rows, experiment_id=experiment_id)
+    if pairs is not None:
+        runs = [dict(r, n=i) for i, r in enumerate(r for r in runs if (r["row_id"], r["arm_label"]) in pairs)]
+        spec["app"]["kind"] = kind
     return ctx.batches.create(USER, spec, plan, runs)
 
 

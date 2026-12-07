@@ -1,5 +1,6 @@
 """Routes for the review screen: the queue, saving a person's review and the history of one check."""
-from . import review, scorecard_view
+from . import retry, review, runner, scorecard_view
+from .routes_runs import _run_active
 from .router import ROUTER
 
 STATUS = {"no_result": 404, "busy": 409}
@@ -51,3 +52,27 @@ def get_scorecard(ctx, params, query, body):
         return 200, scorecard_view.build(ctx, exp)
     except ValueError as e:
         return _error(409, str(e))
+
+
+@ROUTER.route("POST", "/v1/experiments/{id}/retries")
+def post_retry(ctx, params, query, body):
+    """Start a new batch for one model with only its retryable errors, or only the arms it never ran."""
+    exp = ctx.app.experiment(params["id"])
+    endpoint_id, kind = body.get("endpoint_id"), body.get("kind")
+    if exp is None or endpoint_id not in {m["id"] for m in exp["models"]}:
+        return _error(404, "not_found")
+    if kind not in retry.KINDS:
+        return _error(400, "bad_kind")
+    if _run_active(ctx, exp["id"]):
+        return _error(409, "run_active")
+    if not ctx.secrets.get("openrouter"):
+        return _error(400, "openrouter_key_missing")
+    with ctx.app.lock:  # two presses at once must not both start
+        if _run_active(ctx, exp["id"]):
+            return _error(409, "run_active")
+        pairs = retry.targets(ctx, ctx.app.experiment(exp["id"]), endpoint_id, kind)
+        if not pairs:
+            return _error(400, "nothing_to_run")
+        batch_id = runner.start_batch(ctx, exp["id"], [endpoint_id], pairs=pairs, kind=kind)
+        ctx.app.add_batch(exp["id"], batch_id, [endpoint_id], None)
+    return 200, {"batch_id": batch_id}
