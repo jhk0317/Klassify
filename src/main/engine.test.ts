@@ -47,6 +47,23 @@ describe("startEngine", () => {
     await expect(startEngine(opts({ python: "/nonexistent/python3" }))).rejects.toMatchObject({ kind: "python_missing" });
   });
 
+  it("a packaged app reports bundle_damaged when its Python is missing", async () => {
+    await expect(startEngine(opts({ python: "/nonexistent/python3", packaged: true }))).rejects.toMatchObject({ kind: "bundle_damaged" });
+    await expect(startEngine(opts({ python: "/nonexistent/python3", packaged: false }))).rejects.toMatchObject({ kind: "python_missing" });
+  });
+
+  it("a packaged app reports bundle_damaged when the engine exits with status 3", async () => {
+    const was = process.env.KLASS_FAKE_EXIT;
+    process.env.KLASS_FAKE_EXIT = "3";
+    try {
+      await expect(startEngine(opts({ packaged: true }))).rejects.toMatchObject({ kind: "bundle_damaged" });
+      await expect(startEngine(opts({ packaged: false }))).rejects.toMatchObject({ kind: "exited" });
+    } finally {
+      if (was === undefined) delete process.env.KLASS_FAKE_EXIT;
+      else process.env.KLASS_FAKE_EXIT = was;
+    }
+  });
+
   it("rejects python_too_old", async () => {
     await expect(startEngine(opts({ python: join(FIX, "old_python.sh") }))).rejects.toMatchObject({ kind: "python_too_old" });
   });
@@ -71,5 +88,14 @@ describe("engineEnv", () => {
     expect("KLASS_OPENROUTER_BASE_URL" in env).toBe(false);
     expect(env.PATH).toBe("/bin");
     expect(base.KLASS_OPENROUTER_BASE_URL).toBe("http://127.0.0.1:9/v1"); // the input is left alone
+  });
+
+  it("engineEnv for a packaged app sets PYTHONNOUSERSITE and drops PYTHONHOME", () => {
+    const env = engineEnv({ ...base, PYTHONHOME: "/elsewhere" }, true);
+    expect(env.PYTHONNOUSERSITE).toBe("1");
+    expect("PYTHONHOME" in env).toBe(false);
+    const dev = engineEnv({ ...base, PYTHONHOME: "/elsewhere" }, false);
+    expect(dev.PYTHONHOME).toBe("/elsewhere");
+    expect("PYTHONNOUSERSITE" in dev).toBe(false);
   });
 });

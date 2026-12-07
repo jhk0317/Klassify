@@ -15,6 +15,13 @@ describe("EngineBanner", () => {
     expect(await screen.findByText("Python 3.8은 너무 오래되었습니다. 3.9 이상을 설치한 뒤 앱을 다시 여세요.")).toBeInTheDocument();
   });
 
+  it("bundle_damaged shows the download-again message without detail", async () => {
+    mockKlass({ getEngineState: vi.fn(async () => ({ state: "failed", kind: "bundle_damaged", detail: "spawn ENOENT" })) });
+    render(<EngineBanner />);
+    expect(await screen.findByText("앱 파일이 손상되었습니다. GitHub 릴리스에서 Klassify를 다시 받아 설치하세요.")).toBeInTheDocument();
+    expect(screen.queryByText("spawn ENOENT")).not.toBeInTheDocument();
+  });
+
   it("shows the generic failure with its detail", async () => {
     mockKlass({ getEngineState: vi.fn(async () => ({ state: "failed", kind: "exited", detail: "boom" })) });
     render(<EngineBanner />);

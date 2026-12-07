@@ -3,7 +3,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from "child_proc
 import { randomBytes } from "crypto";
 import http from "http";
 
-export type EngineStartErrorKind = "python_missing" | "python_too_old" | "ready_timeout" | "exited";
+export type EngineStartErrorKind = "python_missing" | "python_too_old" | "ready_timeout" | "exited" | "bundle_damaged";
 
 export class EngineStartError extends Error {
   constructor(public kind: EngineStartErrorKind, public detail?: string) {
@@ -36,7 +36,11 @@ const STDERR_TAIL = 2000;
  *  go nowhere but OpenRouter. */
 export function engineEnv(env: NodeJS.ProcessEnv, packaged: boolean): NodeJS.ProcessEnv {
   const out = { ...env };
-  if (packaged) delete out.KLASS_OPENROUTER_BASE_URL;
+  if (packaged) {
+    delete out.KLASS_OPENROUTER_BASE_URL;
+    delete out.PYTHONHOME; // the bundled Python finds its own library
+    out.PYTHONNOUSERSITE = "1"; // and nothing from the user's site-packages
+  }
   return out;
 }
 
@@ -89,9 +93,18 @@ function request(port: number, token: string, method: string, path: string, body
 }
 
 export async function startEngine(opts: StartOptions): Promise<EngineHandle> {
-  const [major, minor] = await pythonVersion(opts.python);
+  const packaged = opts.packaged ?? false;
+  // A packaged app has its own Python: any trouble with it means the bundle is damaged, not that the user lacks Python.
+  let version: [number, number];
+  try {
+    version = await pythonVersion(opts.python);
+  } catch (e) {
+    if (packaged && e instanceof EngineStartError) throw new EngineStartError("bundle_damaged", e.detail);
+    throw e;
+  }
+  const [major, minor] = version;
   if (major < MIN_PYTHON[0] || (major === MIN_PYTHON[0] && minor < MIN_PYTHON[1])) {
-    throw new EngineStartError("python_too_old", `${major}.${minor}`);
+    throw new EngineStartError(packaged ? "bundle_damaged" : "python_too_old", `${major}.${minor}`);
   }
   const token = randomBytes(32).toString("hex");
   const child: ChildProcessWithoutNullStreams = spawn(
@@ -99,7 +112,7 @@ export async function startEngine(opts: StartOptions): Promise<EngineHandle> {
     ["-u", "-m", "klass_app", "--data-dir", opts.dataDir, "--seed", opts.seedPath],
     {
       cwd: opts.engineDir,
-      env: { ...engineEnv(process.env, opts.packaged ?? false), KLASS_ENGINE_TOKEN: token, PYTHONPATH: opts.engineDir, PYTHONDONTWRITEBYTECODE: "1" },
+      env: { ...engineEnv(process.env, packaged), KLASS_ENGINE_TOKEN: token, PYTHONPATH: opts.engineDir, PYTHONDONTWRITEBYTECODE: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
@@ -134,11 +147,12 @@ export async function startEngine(opts: StartOptions): Promise<EngineHandle> {
     child.stdout.on("data", onData);
     child.once("exit", (code) => {
       clearTimeout(timer);
-      reject(new EngineStartError("exited", stderr || `exit code ${code}`));
+      // Status 3 is the engine's "the packed seed is damaged".
+      reject(new EngineStartError(packaged && code === 3 ? "bundle_damaged" : "exited", stderr || `exit code ${code}`));
     });
     child.once("error", (e) => {
       clearTimeout(timer);
-      reject(new EngineStartError("python_missing", String(e)));
+      reject(new EngineStartError(packaged ? "bundle_damaged" : "python_missing", String(e)));
     });
   });
 

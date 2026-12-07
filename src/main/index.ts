@@ -2,7 +2,8 @@ import { app, BrowserWindow, ipcMain, safeStorage, shell } from "electron";
 import { dirname, join } from "path";
 import { prepareEngine } from "./bootstrap";
 import { dockerStatus } from "./docker";
-import { EngineStartError, resolvePython, startEngine, type EngineHandle } from "./engine";
+import { EngineStartError, startEngine, type EngineHandle } from "./engine";
+import { runtimePaths } from "./paths";
 import { createHandlers, registerIpc } from "./ipc";
 import { SecretStore } from "./secrets";
 
@@ -11,9 +12,14 @@ type EngineState = { state: "starting" | "ready" | "restarting" | "failed"; deta
 const RESTART_LIMIT = 3;
 const RESTART_WINDOW_MS = 60_000;
 
-const dataDir = process.env.KLASS_DATA_DIR ?? join(app.getPath("userData"), "data");
-const engineDir = join(app.getAppPath(), "engine");
-const seedPath = process.env.KLASS_SEED_PATH ?? join(engineDir, "data", "bench-4.3.1.db");
+const { dataDir, engineDir, python, seedPath } = runtimePaths({
+  packaged: app.isPackaged,
+  platform: process.platform,
+  appPath: app.getAppPath(),
+  resourcesPath: process.resourcesPath,
+  userData: app.getPath("userData"),
+  env: process.env,
+});
 // Next to the data dir, so a test run with its own KLASS_DATA_DIR never sees the user's real keys.
 const secrets = new SecretStore(join(dirname(dataDir), "secrets.json"), safeStorage);
 
@@ -30,7 +36,7 @@ function setState(next: EngineState): void {
 
 async function boot(): Promise<void> {
   try {
-    const handle = await startEngine({ python: resolvePython(process.env), engineDir, dataDir, seedPath, packaged: app.isPackaged });
+    const handle = await startEngine({ python, engineDir, dataDir, seedPath, packaged: app.isPackaged });
     await prepareEngine(handle, secrets); // the keys first, then the workers: see bootstrap.ts
     handle.onExit(() => {
       if (engine === handle) engine = null;

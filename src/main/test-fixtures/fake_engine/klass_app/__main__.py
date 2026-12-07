@@ -29,6 +29,8 @@ def watch():
 
 if not os.environ.get("KLASS_ENGINE_TOKEN"):
     sys.exit(2)
+if os.environ.get("KLASS_FAKE_EXIT"):
+    sys.exit(int(os.environ["KLASS_FAKE_EXIT"]))
 server = ThreadingHTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=watch, daemon=True).start()
 print(json.dumps({"event": "ready", "port": server.server_address[1], "engine_version": "engine-fake", "pid": os.getpid()}), flush=True)

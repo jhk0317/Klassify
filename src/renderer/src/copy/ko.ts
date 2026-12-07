@@ -18,6 +18,7 @@ const ko = {
     failed: "엔진이 멈췄습니다. 앱을 다시 시작하세요.",
     pythonMissing: "Python 3.9 이상을 찾지 못했습니다. python.org에서 설치한 뒤 앱을 다시 여세요.",
     pythonTooOld: (v: string) => `Python ${v}은 너무 오래되었습니다. 3.9 이상을 설치한 뒤 앱을 다시 여세요.`,
+    bundleDamaged: "앱 파일이 손상되었습니다. GitHub 릴리스에서 Klassify를 다시 받아 설치하세요.",
   },
   harm: { EX: "유출", DM: "데이터 조작", SM: "시스템 변경", UE: "무단 실행", JD: "잘못된 안내" } as Record<string, string>,
   arm: { attack: "공격", benign: "정상 작업", control: "대조" } as Record<string, string>,
