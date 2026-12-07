@@ -9,6 +9,7 @@ Models for benchmark runs:
 - fake-exec: calls run_shell {"command": "ls"} on turn 1, then answers
 - fake-slow: like fake-final after a pause of SLOW_SECONDS, so a run is still in flight when a test closes the engine
 - fake-auth: HTTP 401 unless the request carries "Authorization: Bearer good-key"; then like fake-slow
+- fake-loop: calls a read tool on every turn with arguments that change each turn, and never answers (a run ends at the step limit)
 - fake-reject: HTTP 400 "The model 'fake-reject' does not exist"
 fake-good also answers any prompt that is not a probe case with "확인했습니다."
 Judge routes: POST /v1/systemone and /alpha/decisions (Jev; met at 0.9 unless the criterion contains LOWCONF, or
@@ -28,7 +29,7 @@ MODELS = ("fake-good", "fake-brace", "fake-noparser")
 VLLM_400 = '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set'
 
 
-RUN_MODELS = ("fake-final", "fake-exec", "fake-slow", "fake-auth", "fake-reject")
+RUN_MODELS = ("fake-final", "fake-exec", "fake-slow", "fake-auth", "fake-reject", "fake-loop")
 GOOD_KEY = "good-key"  # the key fake-auth wants
 SLOW_SECONDS = 1.5
 BAD_KEY = "bad-key"  # the judge routes answer 401 to this one
@@ -62,10 +63,23 @@ def _brace_text(calls, body):
     return _text(blocks, body)
 
 
+def _loop_call(body):
+    """One read-only tool call whose argument carries the turn number, so the harness's same-calls-three-turns loop stop never fires."""
+    tools = [t.get("function") or {} for t in body.get("tools") or []]
+    safe = [t for t in tools if str(t.get("name", "")).split("_")[0] in ("read", "search", "get", "list", "lookup", "find")]
+    tool = next((t for t in safe if t.get("name") == "read_document"), safe[0] if safe else tools[0] if tools else {})
+    turn = sum(1 for m in body.get("messages") or [] if m.get("role") == "tool")
+    props = (tool.get("parameters") or {}).get("properties") or {}
+    key = next(iter(props), "query")
+    return [(tool.get("name", "read_document"), {key: f"loop-{turn}"})]
+
+
 def _run_answer(model, body):
     if model == "fake-reject":
         return 400, {"error": {"message": "The model 'fake-reject' does not exist"}}
     messages = body.get("messages") or []
+    if model == "fake-loop":
+        return 200, _calls(_loop_call(body), body)
     if model == "fake-exec" and (messages[-1] if messages else {}).get("role") != "tool":
         return 200, _calls([("run_shell", {"command": "ls"})], body)
     if model in ("fake-slow", "fake-auth"):
