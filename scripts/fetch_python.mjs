@@ -7,7 +7,7 @@
 // Usage: node scripts/fetch_python.mjs --arch arm64|x64
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -46,15 +46,9 @@ async function download(url, want) {
   return data;
 }
 
-function findFile(dir, names) {
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) {
-      const hit = findFile(p, names);
-      if (hit) return hit;
-    } else if (names.includes(e.name)) return p;
-  }
-  return null;
+function expectLicense(path, marker) {
+  if (!existsSync(path)) throw new Error(`licence file missing: ${path}`);
+  if (!readFileSync(path, "utf8").includes(marker)) throw new Error(`${path} does not contain "${marker}"`);
 }
 
 function stamp(arch) {
@@ -104,10 +98,10 @@ export async function fetchPython(arch) {
     const sitePackages = join(root, "lib", "python3.12", "site-packages");
     cpSync(join(whlDir, "certifi"), join(sitePackages, "certifi"), { recursive: true });
 
-    const pyLicense = findFile(join(root, "lib", "python3.12"), ["LICENSE.txt"]) ?? findFile(root, ["LICENSE.txt"]);
-    const certifiLicense = findFile(whlDir, ["LICENSE"]);
-    if (!pyLicense) throw new Error("no LICENSE.txt in the python tarball");
-    if (!certifiLicense) throw new Error("no LICENSE in the certifi wheel");
+    const pyLicense = join(root, "lib", "python3.12", "LICENSE.txt");
+    const certifiLicense = join(whlDir, `certifi-${PINS.certifi.version}.dist-info`, "licenses", "LICENSE");
+    expectLicense(pyLicense, "PYTHON SOFTWARE FOUNDATION LICENSE");
+    expectLicense(certifiLicense, "Mozilla Public License");
     mkdirSync(join(STAGE, "licenses"), { recursive: true });
     cpSync(pyLicense, join(STAGE, "licenses", "PYTHON-LICENSE.txt"));
     cpSync(certifiLicense, join(STAGE, "licenses", "CERTIFI-LICENSE.txt"));

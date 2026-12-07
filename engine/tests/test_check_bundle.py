@@ -25,7 +25,6 @@ cb = _load()
 sys.path.insert(0, ENGINE)
 from klass_app.sets import SET_PASSWORD  # noqa: E402
 
-SEED = os.path.join(ENGINE, "data", "bench-4.3.1.db")
 ZIP_REL = "bench/seed/v4.3.1/v4.3.1_set.zip"
 TOOLS_MEMBER = "bench/seed/v4.3.1/v4.3.1_set/data/tools_v4.3.1.json"
 
@@ -48,6 +47,20 @@ class CheckBundleTest(unittest.TestCase):
         self.res = os.path.join(self.app, "Contents", "Resources")
         os.makedirs(self.res)
         self.put("engine/klass_app/__main__.py", b"print(1)\n")
+        self.seed = os.path.join(os.path.dirname(self.app), "fake-seed.db")
+        with open(self.seed, "wb") as f:
+            f.write(b"SQLite format 3\0 fake seed contents\n")
+
+    def fake_engine(self, members):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "ENGINE_SOURCE.json"), "w") as f:
+            json.dump({"packed_sets": {"bench/seed/v9/v9_set.zip": {"sha256": "0", "members": members}}}, f)
+        return d
+
+    def test_missing_seed_is_an_error(self):
+        with self.assertRaises(cb.BundleCheckError):
+            cb.scan_bundle(self.app, ENGINE, seed_path=os.path.join(self.app, "no-such-seed.db"))
 
     def put(self, rel, data):
         path = os.path.join(self.res, *rel.split("/"))
@@ -60,51 +73,46 @@ class CheckBundleTest(unittest.TestCase):
         return [m for m in info if not m.endswith(("tools_v4.3.1.json",))]
 
     def test_clean_bundle(self):
-        self.assertEqual(cb.scan_bundle(self.app, ENGINE), [])
+        self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), [])
 
     def test_set_member_copy_is_found(self):
         self.put("engine/data/x.bin", read_member(self.members()[0]))
-        found = cb.scan_bundle(self.app, ENGINE)
+        found = cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)
         self.assertEqual(len(found), 1)
         self.assertIn("x.bin", found[0])
 
     def test_lf_copy_of_a_crlf_member_is_found(self):
-        for m in self.members():
-            data = read_member(m)
-            if b"\r\n" in data:
-                self.put("engine/data/y.bin", data.replace(b"\r\n", b"\n"))
-                self.assertEqual(len(cb.scan_bundle(self.app, ENGINE)), 1)
-                return
-        # no CRLF member in this set: build the case from an LF member instead
-        data = read_member(self.members()[0]).replace(b"\r\n", b"\n")
-        self.put("engine/data/y.bin", data.replace(b"\n", b"\r\n"))
-        self.assertEqual(len(cb.scan_bundle(self.app, ENGINE)), 1)
+        crlf = b"row one\r\nrow two\r\n"
+        engine = self.fake_engine({"bench/seed/v9/v9_set/data/a.jsonl": hashlib.sha256(crlf).hexdigest()})
+        self.put("engine/data/y.bin", crlf.replace(b"\r\n", b"\n"))
+        found = cb.scan_bundle(self.app, engine, seed_path=self.seed)
+        self.assertEqual(len(found), 1)
+        self.assertIn("y.bin", found[0])
 
-    @unittest.skipUnless(os.path.isfile(SEED), "plaintext seed not built")
     def test_plaintext_seed_is_found(self):
-        shutil.copy(SEED, os.path.join(self.res, "renamed.bin"))
-        found = cb.scan_bundle(self.app, ENGINE)
+        shutil.copy(self.seed, os.path.join(self.res, "renamed.bin"))
+        found = cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)
         self.assertEqual(len(found), 1)
         self.assertIn("renamed.bin", found[0])
 
     def test_tools_member_is_exempt(self):
         self.put("engine/data/tools.json", read_member(TOOLS_MEMBER))
-        self.assertEqual(cb.scan_bundle(self.app, ENGINE), [])
+        self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), [])
 
     def test_set_named_paths_are_found(self):
         self.put("engine/bench/seed/v4.3.1/v4.3.1_set/data/a.txt", b"a")
         self.put("engine/bench-4.3.1.db", b"b")
-        self.assertEqual(len(cb.scan_bundle(self.app, ENGINE)), 2)
+        self.assertEqual(len(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)), 2)
 
     def test_fails_closed_without_manifest(self):
         empty = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, empty, True)
         with self.assertRaises(cb.BundleCheckError):
-            cb.scan_bundle(self.app, empty)
+            cb.scan_bundle(self.app, empty, seed_path=self.seed)
 
     def test_fails_closed_on_missing_app(self):
         with self.assertRaises(cb.BundleCheckError):
-            cb.scan_bundle(os.path.join(self.app, "nope"), ENGINE)
+            cb.scan_bundle(os.path.join(self.app, "nope"), ENGINE, seed_path=self.seed)
 
     def test_unreadable_file_is_an_error(self):
         if os.geteuid() == 0:
@@ -114,14 +122,14 @@ class CheckBundleTest(unittest.TestCase):
         os.chmod(path, 0)
         self.addCleanup(os.chmod, path, 0o600)
         with self.assertRaises(cb.BundleCheckError):
-            cb.scan_bundle(self.app, ENGINE)
+            cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)
 
     def test_main_exit_codes(self):
         out = []
-        self.assertEqual(cb.main([self.app], out=out.append), 0)
+        self.assertEqual(cb.main([self.app, "--seed", self.seed], out=out.append), 0)
         self.assertEqual(out, ["clean"])
         self.put("engine/data/x.bin", read_member(self.members()[0]))
-        self.assertEqual(cb.main([self.app], out=lambda s: None), 1)
+        self.assertEqual(cb.main([self.app, "--seed", self.seed], out=lambda s: None), 1)
 
 
 if __name__ == "__main__":

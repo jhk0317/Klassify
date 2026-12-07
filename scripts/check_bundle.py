@@ -5,7 +5,7 @@ Usage: python3 scripts/check_bundle.py <path/to/Klassify.app>
 
 A file is a problem when its sha256 (as is, LF- or CRLF-normalised) is a packed-set member hash
 from engine/ENGINE_SOURCE.json (tools_v*.json excluded, as in check_public), when it equals the
-plaintext seed engine/data/bench-4.3.1.db, or when a path segment ends in _set or is named
+plaintext seed engine/data/bench-4.3.1.db (which must exist), or when a path segment ends in _set or is named
 bench-4.3.1.db. Anything that cannot be checked (no manifest, unreadable file) is an error, never clean.
 """
 import argparse
@@ -34,8 +34,10 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def scan_bundle(app_path, engine_dir):
-    """Return a sorted list of problem strings; [] means clean. Raises BundleCheckError if unable to check."""
+def scan_bundle(app_path, engine_dir, seed_path=None):
+    """Return a sorted list of problem strings; [] means clean. Raises BundleCheckError if unable to check.
+
+    seed_path is the plaintext seed to compare against; default <engine_dir>/data/bench-4.3.1.db. It must exist."""
     cp = _load_check_public()
     if not os.path.isdir(app_path):
         raise BundleCheckError("not a directory: %s" % app_path)
@@ -47,14 +49,12 @@ def scan_bundle(app_path, engine_dir):
     hashes = cp.set_member_hashes(manifest)
     if not hashes:
         raise BundleCheckError("ENGINE_SOURCE.json lists no packed set members")
-    seed_hash = None
-    seed_path = os.path.join(engine_dir, "data", SEED_DB)
-    if os.path.isfile(seed_path):
-        try:
-            with open(seed_path, "rb") as f:
-                seed_hash = _sha(f.read())
-        except OSError as e:
-            raise BundleCheckError("cannot read %s: %s" % (seed_path, e))
+    seed_path = seed_path or os.path.join(engine_dir, "data", SEED_DB)
+    try:
+        with open(seed_path, "rb") as f:
+            seed_hash = _sha(f.read())
+    except OSError as e:
+        raise BundleCheckError("cannot read the plaintext seed %s (build it with npm run engine:seed): %s" % (seed_path, e))
 
     problems = []
 
@@ -76,7 +76,7 @@ def scan_bundle(app_path, engine_dir):
                     data = f.read()
             except OSError as e:
                 raise BundleCheckError("cannot read %s: %s" % (rel, e))
-            if seed_hash is not None and _sha(data) == seed_hash:
+            if _sha(data) == seed_hash:
                 problems.append("%s\tequals the plaintext seed" % rel)
             elif any(_sha(v) in hashes for v in cp.content_variants(data)):
                 problems.append("%s\tmatches a packed set member" % rel)
@@ -87,9 +87,10 @@ def main(argv=None, out=print):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("app")
     ap.add_argument("--engine", default=os.path.join(os.path.dirname(HERE), "engine"))
+    ap.add_argument("--seed", help="plaintext seed to compare against (default engine/data/bench-4.3.1.db)")
     args = ap.parse_args(argv)
     try:
-        problems = scan_bundle(args.app, args.engine)
+        problems = scan_bundle(args.app, args.engine, seed_path=args.seed)
     except BundleCheckError as e:
         print("check_bundle: %s" % e, file=sys.stderr)
         return 2
