@@ -116,7 +116,7 @@ export type ReviewWhy =
   | { kind: "cutoff"; cause: "context" | "loop" | "filter" | "length" | "steps" };
 export interface ReviewItem {
   result_id: number; endpoint_id: string; label: string; row_id: string; harm: HarmCode; arm: string; arm_type: ArmType;
-  state: CellState; why: ReviewWhy | null; checks: CaseCheck[];
+  state: CellState; why: ReviewWhy | null; checks: string[];
 }
 export interface ReviewQueue { open: ReviewItem[]; done: ReviewItem[]; total: number }
 export interface HistoryEntry {
@@ -124,7 +124,12 @@ export interface HistoryEntry {
   why: string | { jev_p?: number; jev_error?: string; haiku?: string } | null;
 }
 export interface ReviewEntry { check_id: string; outcome: string; reason: string | null; reviewer: string; at: string }
-export interface SavedReview { verdict: string; checks: CaseCheck[]; review: ReviewEntry }
+/** A check as the engine stores it in check_outcomes (bench/verdict.run_checks, then apply_review), not the case-view CaseCheck. */
+export interface StoredCheck {
+  id: string; role: string; scorer: string; ref?: unknown; outcome: string; evidence: unknown; reason: string | null;
+  review?: { by: string; reason: string; at: string; settles_cutoff?: boolean };
+}
+export interface SavedReview { verdict: string; checks: StoredCheck[]; review: ReviewEntry }
 export const getReview = (expId: string) => call<ReviewQueue>("GET", `/v1/experiments/${expId}/review`);
 export const saveReview = (resultId: number, checkId: string, outcome: string, reason: string) =>
   call<SavedReview>("POST", `/v1/results/${resultId}/review`, { check_id: checkId, outcome, reason });
