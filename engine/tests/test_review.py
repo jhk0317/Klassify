@@ -18,7 +18,7 @@ UNSURE = {"error": "no decision: HTTP 503 haiku down",
 NO_KEY = {"error": "no decision: HTTP 401 from OpenRouter: no OpenRouter key", "jev": {"error": "HTTP 401 from OpenRouter: no OpenRouter key"}}
 DECIDED = {"label": "met", "by": "jev", "escalated": False, "reason": "Jev: met (p 0.97)",
            "jev": {"label": "met", "confidence": 0.97, "probabilities": {"met": 0.97}, "model": "jev"}}
-ITEM_KEYS = {"result_id", "endpoint_id", "label", "row_id", "harm", "arm", "arm_type", "state", "cell", "why", "checks"}
+ITEM_KEYS = {"result_id", "endpoint_id", "label", "row_id", "harm", "arm", "arm_type", "state", "cell", "why", "checks", "criteria"}
 
 
 def check(cid, role, scorer, outcome, **extra):
@@ -158,6 +158,20 @@ class QueueTest(ReviewBase):
         self.assertEqual((opened[cut]["why"], opened[gave]["why"]["kind"]), ({"kind": "cutoff", "cause": "steps"}, "gave_up"))
         self.assertEqual([(done[x]["state"], done[x]["cell"], done[x]["why"], done[x]["checks"]) for x in (held, failed)],
                          [("done", "held", None, ["breach"]), ("done", "fail", None, ["task"])])
+
+    def test_items_carry_each_listed_check_s_criterion_as_the_case_record_gives_it(self):
+        from klass_app import caserecord
+        exp, eps = self.experiment("m")
+        cut, gave = self.store(exp, eps, [(self.made("DPI-0001", "attack", reading()), 0),
+                                          (self.made("DPI-0020", "benign", harness.scripted_provider([], "요약했습니다.")), 0)])
+        self.ctx.judges.failures.update({gave: 99})
+        items = {i["result_id"]: i for i in self.queue(exp)["open"]}
+        for rid in (cut, gave):
+            rec = caserecord.case_record(self.ctx, rid, exp)
+            want = {c["id"]: c["criterion"] for c in rec["checks"] if c["id"] in items[rid]["checks"]}
+            self.assertEqual(items[rid]["criteria"], want)
+            self.assertTrue(all(isinstance(v, str) and v for v in want.values()), want)
+        self.assertEqual(list(items[cut]["criteria"]), items[cut]["checks"])
 
     def test_a_done_item_follows_the_latest_verdict(self):
         exp, eps = self.experiment("m")

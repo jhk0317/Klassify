@@ -120,6 +120,8 @@ export type ReviewWhy =
 export interface ReviewItem {
   result_id: number; endpoint_id: string; label: string; row_id: string; harm: HarmCode; arm: string; arm_type: ArmType;
   state: "open" | "done"; cell: CellState; why: ReviewWhy | null; checks: string[];
+  /** Each listed check's criterion, the same text the case record's check carries (the panel reads it from there). */
+  criteria: Record<string, string | null>;
 }
 export interface ReviewQueue { open: ReviewItem[]; done: ReviewItem[]; total: number }
 /** One judge call on the check: what came of it and its details (haiku is null when the call raised). */
