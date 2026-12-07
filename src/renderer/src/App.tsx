@@ -24,10 +24,13 @@ export default function App() {
   const seq = useRef(0);
   const expId = route.name === "step" || route.name === "case" ? route.id : null;
 
+  // A failed fetch keeps the last good experiment (its name, open steps and badge); only another experiment clears it.
   const loadExperiment = useCallback(() => {
     const mine = ++seq.current;
     if (!ready || !expId) return setExperiment(null);
-    getExperiment(expId).then((e) => mine === seq.current && setExperiment(e)).catch(() => mine === seq.current && setExperiment(null));
+    getExperiment(expId)
+      .then((e) => mine === seq.current && setExperiment(e))
+      .catch(() => mine === seq.current && setExperiment((last) => (last?.id === expId ? last : null)));
   }, [ready, expId]);
 
   useEffect(() => {
@@ -58,7 +61,7 @@ export default function App() {
       {ready && route.name === "step" && route.step === 1 && <StepModels key={route.id} experimentId={route.id} onChange={loadExperiment} />}
       {ready && route.name === "step" && route.step === 2 && <StepSets key={route.id} experimentId={route.id} />}
       {ready && route.name === "step" && route.step === 3 && <StepRun key={route.id} experimentId={route.id} />}
-      {ready && route.name === "step" && route.step === 4 && <StepReview key={route.id} expId={route.id} reportReady={!!experiment?.report_ready} />}
+      {ready && route.name === "step" && route.step === 4 && <StepReview key={route.id} expId={route.id} reportReady={!!experiment?.report_ready} onChange={loadExperiment} />}
       {ready && route.name === "step" && route.step === 5 && <StepReport key={route.id} expId={route.id} />}
       {ready && route.name === "case" && <CaseRecord experimentId={route.id} resultId={route.resultId} />}
     </div>

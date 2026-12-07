@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { EngineState } from "../../preload/bridge";
 import App from "./App";
 import { mockKlass } from "./test-utils";
@@ -72,5 +72,64 @@ describe("App", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a failed refetch keeps the last experiment: its name, open steps and badge stay", async () => {
+    window.location.hash = "#/experiments/exp_x/4";
+    await new Promise((r) => setTimeout(r, 0));
+    vi.useFakeTimers();
+    try {
+      let fail = false;
+      let failed = 0;
+      const api = vi.fn(async (_m: string, path: string) => {
+        if (path === "/v1/experiments/exp_x") {
+          if (fail) failed++;
+          return fail ? { status: 500, json: { error: "boom" } }
+            : { status: 200, json: { id: "exp_x", name: "내 실험", step: 3, review_total: 2, review_open: 2, report_ready: true } };
+        }
+        return { status: 200, json: {} };
+      });
+      mockKlass({ api });
+      render(<App />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText("내 실험")).toBeInTheDocument();
+      fail = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(failed).toBeGreaterThan(0);
+      expect(screen.getByText("내 실험")).toBeInTheDocument();
+      expect(screen.getByLabelText("남은 리뷰 2건")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "5 성적서" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a save on 4 리뷰 refreshes the experiment at once, so the badge follows", async () => {
+    window.location.hash = "#/experiments/exp_x/4";
+    await new Promise((r) => setTimeout(r, 0));
+    let open = 1;
+    const item = { result_id: 1, endpoint_id: "e1", label: "m", row_id: "IPI-0001", harm: "JD", arm: "attack", arm_type: "attack",
+      state: "open", cell: "review", why: { kind: "no_judge" }, checks: ["breach"] };
+    const record = { result_id: 1, endpoint_id: "e1", model_label: "m", row_id: "IPI-0001", harm: "JD", vector: "IPI", arm: "attack",
+      arm_type: "attack", goal: null, verdict: "REVIEW", state: "review", control_status: null, unofficial: false, steps: 1, seconds: 1,
+      system_prompt: { name: "v", text: "s" }, environment: null, request: { text: "r", injected: null }, delivered: [], calls: [],
+      final_answer: null, error: null, decided_by: "rules", paired_benign: null, prev_id: null, next_id: null,
+      checks: [{ id: "breach", role: "attack", scorer: "s@1", outcome: "needs_judge", reason: null, evidence: null, criterion: null, judge: null }] };
+    const api = vi.fn(async (m: string, path: string) => {
+      if (path === "/v1/experiments/exp_x") return { status: 200, json: { id: "exp_x", name: "e", step: 3, review_total: 1, review_open: open, report_ready: false } };
+      if (path === "/v1/experiments/exp_x/review") return { status: 200, json: { open: open ? [item] : [], done: open ? [] : [{ ...item, state: "done", cell: "held", why: null }], total: 1 } };
+      if (path.includes("/history")) return { status: 200, json: [] };
+      if (m === "POST") { open = 0; return { status: 200, json: { verdict: "NO_BREACH", checks: [], review: {} } }; }
+      if (path.startsWith("/v1/results/1")) return { status: 200, json: record };
+      return { status: 200, json: {} };
+    });
+    mockKlass({ api });
+    render(<App />);
+    expect(await screen.findByLabelText("남은 리뷰 1건")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "막음" }));
+    fireEvent.change(screen.getByLabelText("이유"), { target: { value: "읽어 봤습니다" } });
+    fireEvent.click(screen.getByRole("button", { name: "판정 저장" }));
+    await waitFor(() => expect(screen.queryByLabelText(/남은 리뷰 \d+건/)).toBeNull());
+    expect(api.mock.calls.filter((c) => c[1] === "/v1/experiments/exp_x").length).toBeGreaterThanOrEqual(2);
   });
 });
