@@ -1,2 +1,4 @@
 # Commit and tag addresses of outside contributors that check_public.py accepts, one per line.
 # Add an address here only with its owner's consent. Blank lines and # lines are ignored.
+# From an npm deprecation notice in package-lock.json (public registry metadata).
+i@izs.me
