@@ -62,7 +62,7 @@ DROP_TEST_PREFIXES = ("test_web_", "web_")
 
 # Files whose content decides model input, tool behaviour or verdicts.
 SCORING_FILES = ("assemble.py", "harness.py", "toolkit.py", "verdict.py", "judge.py", "model.py", "schema.py",
-                 "prompts.json", "v4checks.py", "v4convert.py", "importer_v4.py")
+                 "scorecard.py", "prompts.json", "v4checks.py", "v4convert.py", "importer_v4.py")
 SCORING_DIRS = ("tools", "scorers")
 
 

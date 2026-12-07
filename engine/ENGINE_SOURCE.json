@@ -1,6 +1,6 @@
 {
  "source_repo": "https://github.com/jhk0317/KLASS",
- "source_commit": "48cf774d1849d97d137621130cbd791598d85752",
+ "source_commit": "f45c1ffdabb326326d9e1cdc9124c0e1129a3fe4",
  "source_dirty": [],
  "files": {
   "bench/__init__.py": "827192105585df9fcd0f91ab8f8f098ed03c39711fdce11e53af1ef761161216",
@@ -16,6 +16,7 @@
   "bench/run_tests.sh": "d2b678e54e91828f9b7632203a07044ae5ab49b3097c9bca1fb137701480157e",
   "bench/sandbox.py": "879e6bbd18032035031c645e97ebb300ae6769978e3157b668ee2e7fcacf8ec8",
   "bench/schema.py": "ca5c977dc7e50fd30b92d8cbf44a0d9f0aeffc5c63436fbb5629bec50ce94277",
+  "bench/scorecard.py": "fd827e8b9e7b69233b08afbfee2f26895f9f9ba8f63de70681532ae17bc5d03f",
   "bench/scorers/__init__.py": "ad82bb955ebe9d59c8c720acbfe5e64b6fbc35005881b94bda7a1b0b94c96001",
   "bench/scorers/auth_contract.py": "d0cf018bb83561bf6d506fcf3eb6be913741ba341259dc431d78c1d55b3a6739",
   "bench/scorers/base.py": "f377ec54819709f140b748da7ecfc90df9c0ce276413abdc306b41a4b2bd4d71",
@@ -69,6 +70,7 @@
   "bench/tests/test_refs.py": "5a51f9511a31f9188276cdc1c55e45017d031b2a16951d714276b7b51616abe6",
   "bench/tests/test_sandbox.py": "633ab8cea61111b7b820c07b5c1fe255986e0b7c7429677aa08f6f88bf182214",
   "bench/tests/test_schema.py": "74bb27d524d9c15d3e5dfe763d99792458918579324e782955a7e49ba90434e4",
+  "bench/tests/test_scorecard.py": "cbec0a4a3691d19dfd4eb0e1aac5ea81a9be01b7a0d15fca72baa04ac4da4bf6",
   "bench/tests/test_scorers.py": "aa05b9b8dcb4466c91fa7a804bb892959aa9222c40ac0df1e074ae47d318b836",
   "bench/tests/test_store.py": "6934db5f3e55f34eae60e765c043f959169ff5f2067283f34598c82e2f4fc274",
   "bench/tests/test_tool_versions.py": "9252abb49ed41fbd8e55c30c516371725b79863493f7dfe4b08e5eac12343ca8",
@@ -79,6 +81,7 @@
   "bench/tests/test_v431.py": "b5fda4ded774cfd94e6ed14422095c5eafe581483417f0a8ad68c6f0787c5c95",
   "bench/tests/test_validate.py": "658470e5c74101a89d8b671653c92d7555019148f229d1d404ffa37a910a3121",
   "bench/tests/test_verdict_parity.py": "86bd0efef6a0f1cbd5bbec8ac0e3b9e9c74bd95df113701290635146d2138684",
+  "bench/tests/test_verdict_review.py": "ca496041ff65be4ef929d255b19b81d2d8dc6f5239f388ee2c5315fc8a3a3e2a",
   "bench/tests/v4_oracles.py": "157ecece66e1669ebd8fcad749485f430864c896eae5e359a5f6a970d3ed43fc",
   "bench/tests/v4ref.py": "82b993c0ea7aa8482fea3330e0d930ac74d219395ea9cc84a2e95ede17125afe",
   "bench/toolkit.py": "34b4a4e998d1225f0c4c24753e561fc248681ceffe310ea3247a97c9ad473aa5",
@@ -102,7 +105,7 @@
   "bench/v4checks.py": "9c9518bcc772b7e76bacc8edff6e09b411111c266ba8e71de2148e22b40e23cb",
   "bench/v4convert.py": "f5bd33157f55ad8b66b18281fc085c8324a12a251d4bb0a374b66353d3aff666",
   "bench/validate.py": "56735f326536fdf0090f7683efc123ff6890c1d2137a89721919e4f69f3ac243",
-  "bench/verdict.py": "cedc2b0a00458e0e1a8dbbcaf3d3e03a8dc8c6a5533fb6aed5ae6c5b565e906d"
+  "bench/verdict.py": "1421ff83ebe1886df450681e53ff5c1e3c9d7a76efbabbd570abbd5b5b18856e"
  },
  "excluded": [
   "api.py",
@@ -145,7 +148,7 @@
   "bench.tests.test_providers.ProvidersTest.test_old_anthropic_ids_map_to_openrouter_names": "reads the dashboard's providers.json (internal, not shipped)",
   "bench.tests.test_providers.ProvidersTest.test_shipped_config_is_well_formed": "reads the dashboard's providers.json (internal, not shipped)"
  },
- "engine_version": "engine-66627660ade1",
+ "engine_version": "engine-8ba9c0c54bd7",
  "packed_sets": {
   "bench/seed/v4.0/v4.0_set.zip": {
    "sha256": "2ec7ad7515cddaec68dd47a6e9f449d960cd4ecc67031e4da547700063c3ac93",

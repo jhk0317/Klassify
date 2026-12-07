@@ -50,6 +50,10 @@ class EngineManifestTest(unittest.TestCase):
         self.assertEqual(_sync_module().engine_version(m["files"]), m["engine_version"])
         self.assertTrue(m["engine_version"].startswith("engine-"))
 
+    def test_scorecard_counts_toward_engine_version(self):
+        self.assertTrue(_sync_module().is_scoring("bench/scorecard.py"))
+        self.assertIn("bench/scorecard.py", _manifest()["files"])
+
 
 if __name__ == "__main__":
     unittest.main()
