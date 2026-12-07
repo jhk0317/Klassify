@@ -117,6 +117,22 @@ def _identity_allowed(address, listed):
     return address.endswith(NOREPLY) or address == GITHUB_WEB or address in listed
 
 
+def set_member_hashes(manifest):
+    """sha256 of every packed-set member that must never appear as plaintext (tools_v*.json is exempt)."""
+    hashes = set()
+    for info in ((manifest or {}).get("packed_sets") or {}).values():
+        for member, digest in (info.get("members") or {}).items():
+            if not fnmatch.fnmatch(member.rsplit("/", 1)[-1], "tools_v*.json"):
+                hashes.add(digest)
+    return hashes
+
+
+def content_variants(data):
+    """The bytes as given, LF-normalised and CRLF-normalised, so a line-ending change cannot hide a set file."""
+    lf = data.replace(b"\r\n", b"\n")
+    return [data, lf, lf.replace(b"\n", b"\r\n")]
+
+
 def _redact(s):
     return s[:8] + "..." if len(s) > 12 else s
 
@@ -141,11 +157,7 @@ def scan(repo, tree_only=False):
         head_manifest = None
 
     packed = (head_manifest or {}).get("packed_sets") or {}
-    set_hashes = set()
-    for info in packed.values():
-        for member, digest in (info.get("members") or {}).items():
-            if not fnmatch.fnmatch(member.rsplit("/", 1)[-1], "tools_v*.json"):
-                set_hashes.add(digest)
+    set_hashes = set_member_hashes(head_manifest)
 
     for name in REQUIRED:
         if name not in head_paths:
@@ -180,9 +192,7 @@ def scan(repo, tree_only=False):
             continue
         if "/bench/seed/" in "/" + path and "_set/" in path:
             add("set-plaintext", path, "set path")
-        lf = data.replace(b"\r\n", b"\n")
-        crlf = lf.replace(b"\n", b"\r\n")
-        if any(hashlib.sha256(v).hexdigest() in set_hashes for v in (data, lf, crlf)):
+        if any(hashlib.sha256(v).hexdigest() in set_hashes for v in content_variants(data)):
             add("set-plaintext", path, "content matches a packed set member")
         if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
             data = data.decode("utf-16", "replace").encode("utf-8")

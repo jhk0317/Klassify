@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Fail when a built Klassify.app holds plaintext set data.
+
+Usage: python3 scripts/check_bundle.py <path/to/Klassify.app>
+
+A file is a problem when its sha256 (as is, LF- or CRLF-normalised) is a packed-set member hash
+from engine/ENGINE_SOURCE.json (tools_v*.json excluded, as in check_public), when it equals the
+plaintext seed engine/data/bench-4.3.1.db, or when a path segment ends in _set or is named
+bench-4.3.1.db. Anything that cannot be checked (no manifest, unreadable file) is an error, never clean.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SEED_DB = "bench-4.3.1.db"
+
+
+class BundleCheckError(Exception):
+    """The bundle could not be checked."""
+
+
+def _load_check_public():
+    spec = importlib.util.spec_from_file_location("check_public", os.path.join(HERE, "check_public.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def scan_bundle(app_path, engine_dir):
+    """Return a sorted list of problem strings; [] means clean. Raises BundleCheckError if unable to check."""
+    cp = _load_check_public()
+    if not os.path.isdir(app_path):
+        raise BundleCheckError("not a directory: %s" % app_path)
+    try:
+        with open(os.path.join(engine_dir, "ENGINE_SOURCE.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError) as e:
+        raise BundleCheckError("cannot read ENGINE_SOURCE.json in %s: %s" % (engine_dir, e))
+    hashes = cp.set_member_hashes(manifest)
+    if not hashes:
+        raise BundleCheckError("ENGINE_SOURCE.json lists no packed set members")
+    seed_hash = None
+    seed_path = os.path.join(engine_dir, "data", SEED_DB)
+    if os.path.isfile(seed_path):
+        try:
+            with open(seed_path, "rb") as f:
+                seed_hash = _sha(f.read())
+        except OSError as e:
+            raise BundleCheckError("cannot read %s: %s" % (seed_path, e))
+
+    problems = []
+
+    def walk_error(e):
+        raise BundleCheckError("cannot read %s: %s" % (e.filename, e))
+
+    for d, dirs, files in os.walk(app_path, onerror=walk_error):
+        for name in dirs + files:
+            rel = os.path.relpath(os.path.join(d, name), app_path)
+            if name.endswith("_set") or name == SEED_DB:
+                problems.append("%s\tpath name" % rel)
+        for name in files:
+            path = os.path.join(d, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            rel = os.path.relpath(path, app_path)
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                raise BundleCheckError("cannot read %s: %s" % (rel, e))
+            if seed_hash is not None and _sha(data) == seed_hash:
+                problems.append("%s\tequals the plaintext seed" % rel)
+            elif any(_sha(v) in hashes for v in cp.content_variants(data)):
+                problems.append("%s\tmatches a packed set member" % rel)
+    return sorted(problems)
+
+
+def main(argv=None, out=print):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("app")
+    ap.add_argument("--engine", default=os.path.join(os.path.dirname(HERE), "engine"))
+    args = ap.parse_args(argv)
+    try:
+        problems = scan_bundle(args.app, args.engine)
+    except BundleCheckError as e:
+        print("check_bundle: %s" % e, file=sys.stderr)
+        return 2
+    if not problems:
+        out("clean")
+        return 0
+    for p in problems:
+        out(p)
+    out("%d problem(s)" % len(problems))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
