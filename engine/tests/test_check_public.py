@@ -118,6 +118,37 @@ class CheckPublicTest(unittest.TestCase):
         self.assertEqual([f.kind for f in found], ["author"])
         self.assertEqual(self.kinds(tree_only=True), [])
 
+    def test_github_web_committer_is_allowed(self):
+        self.write("x.txt", b"x\n")
+        self.git("add", "-A")
+        e = self.env()
+        e["GIT_COMMITTER_EMAIL"] = "noreply" + "@" + "github.com"
+        self.git("commit", "-q", "-m", "web merge", env=e)
+        self.assertEqual(cp.scan(self.repo), [])
+
+    def test_listed_contributor_is_allowed(self):
+        who = "Dev.Person" + "@" + "mail.test"
+        self.write("x.txt", b"x\n")
+        self.commit("outside", email=who)
+        self.assertEqual(self.kinds(), ["author"])
+        self.write("scripts/public_emails.txt", ("# contributors\n" + who.upper() + "\n").encode())
+        self.commit("list")
+        self.assertEqual(cp.scan(self.repo), [])
+        self.assertEqual(cp.scan(self.repo, tree_only=True), [])
+
+    def test_public_emails_comments_ignored(self):
+        who = "dev" + "@" + "mail.test"
+        self.write("scripts/public_emails.txt", ("\n# " + who + "\n   \n").encode())
+        self.commit("list", email=who)
+        self.assertEqual(self.kinds(), ["author", "email"])
+
+    def test_public_emails_is_read_from_head_not_the_working_tree(self):
+        who = "dev" + "@" + "mail.test"
+        self.write("x.txt", b"x\n")
+        self.commit("outside", email=who)
+        self.write("scripts/public_emails.txt", (who + "\n").encode())
+        self.assertEqual(self.kinds(), ["author"])
+
     def test_emails(self):
         self.write("a.txt", ("bob" + "@" + "gmail.com\n").encode())
         self.commit("bad")

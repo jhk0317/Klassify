@@ -18,9 +18,12 @@ from collections import namedtuple
 Finding = namedtuple("Finding", "kind where detail")
 
 NOREPLY = "@users.noreply.github.com"
+# GitHub commits web-interface merges and pull-request test merges under this address.
+GITHUB_WEB = "noreply@github.com"
+PUBLIC_EMAILS = "scripts/public_emails.txt"
 REQUIRED = ("LICENSE", "LICENSE-DATA", "NOTICE")
 LICENSE_FILES = ("LICENSE", "LICENSE-DATA")
-ALLOWED_ADDRESSES = ("klassmate@gmail.com",)
+ALLOWED_ADDRESSES = ("klassmate@gmail.com", GITHUB_WEB)
 ALLOWED_DOMAINS = ("example.com", "example.org", "klass.com", "users.noreply.github.com")
 
 # The last label must be alphabetic, so name@1.2.3 (a model or package version) is not an address.
@@ -94,9 +97,24 @@ def _read_object(stream, sha):
     return data if header[1] == b"blob" else None
 
 
-def _email_allowed(address, domain):
+def _email_allowed(address, domain, listed=()):
     address, domain = address.lower(), domain.lower()
-    return (address in ALLOWED_ADDRESSES or domain in ALLOWED_DOMAINS or domain.endswith(".example"))
+    return (address in ALLOWED_ADDRESSES or address in listed
+            or domain in ALLOWED_DOMAINS or domain.endswith(".example"))
+
+
+def _listed_emails(repo):
+    """Addresses a maintainer listed in scripts/public_emails.txt at HEAD, lowercased.
+
+    Blank lines and # lines are ignored; a missing file is an empty list."""
+    raw = _git(repo, "show", "HEAD:" + PUBLIC_EMAILS, check=False).decode("utf-8", "replace")
+    lines = (line.strip().lower() for line in raw.splitlines())
+    return frozenset(line for line in lines if line and not line.startswith("#"))
+
+
+def _identity_allowed(address, listed):
+    address = address.lower()
+    return address.endswith(NOREPLY) or address == GITHUB_WEB or address in listed
 
 
 def _redact(s):
@@ -109,6 +127,7 @@ def scan(repo, tree_only=False):
     def add(kind, where, detail):
         findings.add(Finding(kind, where, detail))
 
+    listed = _listed_emails(repo)
     head_manifest = None
     head_paths = {}
     try:
@@ -139,7 +158,7 @@ def scan(repo, tree_only=False):
         for line in emails.splitlines():
             commit, *addrs = line.split(" ")
             for addr in addrs:
-                if not addr.lower().endswith(NOREPLY):
+                if not _identity_allowed(addr, listed):
                     add("author", commit[:12], addr)
 
     def scan_text(data, where, with_email, check_email):
@@ -147,7 +166,7 @@ def scan(repo, tree_only=False):
         if with_email and check_email:
             for m in EMAIL_RE.finditer(data):
                 addr = m.group(0).decode("utf-8", "replace")
-                if not _email_allowed(addr, m.group(1).decode("utf-8", "replace")):
+                if not _email_allowed(addr, m.group(1).decode("utf-8", "replace"), listed):
                     add("email", where, addr)
         for rx in KEY_RES:
             for m in rx.finditer(data):
@@ -184,7 +203,7 @@ def scan(repo, tree_only=False):
             if len(fields) == 4 and fields[0] == "tag":
                 _typ, ref, tagger, body = fields
                 tagger = tagger.strip("<>")
-                if not tagger.lower().endswith(NOREPLY):
+                if not _identity_allowed(tagger, listed):
                     add("author", "tag:" + ref, tagger)
                 scan_text(body.encode("utf-8"), "tag:" + ref, True, True)
 
