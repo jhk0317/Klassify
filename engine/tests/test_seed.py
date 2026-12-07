@@ -132,6 +132,24 @@ class SeedTest(unittest.TestCase):
             ensure_data(d, self.tampered(with_seed_json=False))
         self.assertEqual(os.listdir(d), [])
 
+    def test_ensure_data_rejects_corrupt_stream_in_packed_seed(self):
+        zip_path = self.packed()
+        with zipfile.ZipFile(zip_path) as z:
+            info = z.getinfo("bench-4.3.1.db")
+        with open(zip_path, "rb") as f:
+            raw = bytearray(f.read())
+        # local header: 30 bytes + name + extra, then the 12-byte encryption header, then the deflate stream
+        start = info.header_offset + 30 + len(info.filename) + int.from_bytes(raw[info.header_offset + 28:info.header_offset + 30], "little") + 12
+        mid = start + (info.compress_size - 12) // 2
+        for i in range(mid, mid + 64):
+            raw[i] ^= 0xFF
+        with open(zip_path, "wb") as f:
+            f.write(raw)
+        d = tempfile.mkdtemp(prefix="klass-data-")
+        with self.assertRaises(SeedError):
+            ensure_data(d, zip_path)
+        self.assertEqual(os.listdir(d), [])
+
     def test_main_exits_3_on_damaged_seed(self):
         d = tempfile.mkdtemp(prefix="klass-data-")
         env = dict(os.environ, KLASS_ENGINE_TOKEN="t")

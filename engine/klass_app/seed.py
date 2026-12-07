@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 
 from bench.assemble import assemble
 from bench.importer_v4 import import_v4
@@ -110,7 +111,7 @@ def _unpack_seed(zip_path, tmp):
                     digest.update(chunk)
                     dst.write(chunk)
         expected = meta["sha256"]
-    except (KeyError, RuntimeError, ValueError, TypeError, OSError, zipfile.BadZipFile) as e:
+    except (KeyError, RuntimeError, ValueError, TypeError, OSError, EOFError, zlib.error, zipfile.BadZipFile) as e:
         raise SeedError("seed archive is unreadable: %s" % e.__class__.__name__) from e
     if digest.hexdigest() != expected:
         raise SeedError("seed archive does not match SEED.json")
