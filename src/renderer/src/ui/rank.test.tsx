@@ -1,0 +1,74 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { RankBars } from "./RankBars";
+import { RankTable } from "./RankTable";
+
+const items = [
+  { name: "모델 A", value: 8, lo: 5, hi: 12, rank: 1, note: "리뷰 3건 남음" },
+  { name: "모델 B", value: 20.04, lo: 15, hi: 26, rank: 2 },
+  { name: "모델 C", value: null, lo: null, hi: null, rank: null },
+];
+
+const cell = (rank: number | null, value: number | null) => ({ rank, value });
+const row = (name: string, ranks: (number | null)[], extra = {}) => ({
+  name,
+  cells: ranks.map((r, i) => cell(r, i === 6 ? null : 8)),
+  ...extra,
+});
+
+describe("RankBars", () => {
+  it("labels the chart with every value and rank", () => {
+    render(<RankBars title="공격 성공률" items={items} better="low" scale={4} />);
+    expect(screen.getByRole("img")).toHaveAttribute(
+      "aria-label",
+      "공격 성공률: 모델 A 8.0% 1위, 모델 B 20.0% 2위, 모델 C 값 없음 순위 없음",
+    );
+    expect(screen.getByText("이 실험의 모델")).toBeInTheDocument();
+    expect(screen.getByText("95% 구간")).toBeInTheDocument();
+    expect(screen.getByText("리뷰 3건 남음")).toHaveClass("kb-bars__note");
+  });
+
+  it("shows a dash and no bar for a null value", () => {
+    const { container } = render(<RankBars title="t" items={items} better="low" scale={4} />);
+    expect(container.querySelectorAll(".kb-bar")).toHaveLength(2);
+    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(container.querySelectorAll(".kb-bars__rank")).toHaveLength(2);
+  });
+});
+
+describe("RankTable", () => {
+  const sort = { col: 0, dir: "asc" as const };
+
+  it("shades cells by rank and marks the held row", () => {
+    const { container } = render(
+      <RankTable
+        rows={[
+          row("A", [1, 2, 3, 4, 5, 9, 1]),
+          { name: "B", chip: { text: "오류가 많아 순위 보류", tone: "sig" }, cells: [cell(null, 12), cell(null, 1), cell(1, 1), cell(1, 1), cell(1, 1), cell(1, 1), cell(1, null)] },
+        ]}
+        sort={sort}
+        onSort={() => {}}
+      />,
+    );
+    for (const n of [1, 2, 3, 4, 5]) expect(container.querySelector(`.kb-rank--${n}`)).not.toBeNull();
+    const held = container.querySelectorAll(".kb-rank--held");
+    expect(held).toHaveLength(2);
+    expect(held[0].textContent).toBe("12.0%");
+    expect(screen.getByText("오류가 많아 순위 보류")).toHaveClass("chip", "sig");
+    expect(screen.getByRole("rowheader", { name: /A/ })).toBeInTheDocument();
+    expect(screen.getAllByText("—")).toHaveLength(2);
+    expect(container.querySelector("th[aria-sort='ascending']")).not.toBeNull();
+  });
+
+  it("sorts by the clicked column header", () => {
+    const onSort = vi.fn();
+    render(<RankTable rows={[row("A", [1, 1, 1, 1, 1, 1, 1])]} sort={sort} onSort={onSort} />);
+    fireEvent.click(screen.getByRole("button", { name: "EX 유출" }));
+    expect(onSort).toHaveBeenCalledWith(1);
+    expect(screen.getAllByRole("columnheader", { name: /./ }).filter((h) => h.hasAttribute("aria-sort"))).toHaveLength(1);
+  });
+
+  it("shows equal ranks for a tie", () => {
+    render(<RankTable rows={[row("A", [1, 1, 1, 1, 1, 1, 1]), row("B", [1, 1, 1, 1, 1, 1, 1])]} sort={sort} onSort={() => {}} />);
+    expect(screen.getAllByText("1위").length).toBe(12);
+  });
+});

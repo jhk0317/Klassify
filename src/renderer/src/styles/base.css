@@ -119,3 +119,49 @@ code, pre { font-family: var(--font-code); font-size: 13px; line-height: 1.6; }
 .c.wait { background: var(--wait); }
 .c.none { visibility: hidden; }
 .c-label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+
+/* RankTable: rank shading stops at rank-1; full black stays with attack success */
+.kb-ranktable { border-collapse: separate; border-spacing: 4px; width: calc(100% + 8px); margin: -4px; table-layout: fixed; }
+.kb-ranktable thead th:first-child { width: calc(100% * 22 / 99); }
+.kb-ranktable th { font-weight: 400; }
+.kb-ranktable thead th { font-size: 12px; line-height: 1.4; color: var(--ink3); text-align: right; padding: 0 12px; vertical-align: bottom; }
+.kb-ranktable thead th:first-child { text-align: left; padding: 4px 0; }
+.kb-ranktable tbody th { text-align: left; padding: 10px 12px 10px 0; }
+.kb-ranktable tbody th > span { display: flex; align-items: center; gap: 8px; }
+.kb-ranktable td { padding: 0; }
+.kb-sort { font: inherit; color: var(--ink3); background: none; border: 0; padding: 4px 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+[aria-sort="ascending"] > .kb-sort, [aria-sort="descending"] > .kb-sort { color: var(--ink); }
+/* the 10px line glyph, drawn with borders, shown only on the sorted column */
+.kb-sort__glyph { display: none; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+[aria-sort] > .kb-sort > .kb-sort__glyph { display: inline-block; }
+[aria-sort="ascending"] > .kb-sort > .kb-sort__glyph { transform: translateY(1px) rotate(-135deg); }
+.kb-rank { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; border-radius: var(--radius-cell); }
+.kb-rank > :first-child { font-size: 12px; }
+.kb-rank > :last-child:not(:first-child) { margin-left: auto; }
+.kb-rank--1 { background: var(--rank-1); color: var(--on-rank-1); }
+.kb-rank--2 { background: var(--rank-2); color: var(--on-rank-2); }
+.kb-rank--3 { background: var(--rank-3); color: var(--on-rank-3); }
+.kb-rank--4 { background: var(--rank-4); color: var(--on-rank-4); }
+.kb-rank--5 { background: var(--rank-5); color: var(--on-rank-5); }
+.kb-rank--held { color: var(--ink3); justify-content: flex-end; }
+.kb-rank--held > :first-child { font-size: inherit; }
+.kb-mine { font-weight: 650; }
+
+/* RankBars: one axis from 0, 95% interval lines, 4px rounded tops */
+.kb-chart { display: flex; flex-direction: column; gap: 10px; }
+.kb-chart__title { margin: 0; font-size: 15px; line-height: 1.4; font-weight: 600; }
+.kb-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--ink2); font-size: 13px; }
+.kb-key { display: flex; align-items: center; gap: 8px; }
+.kb-swatch { width: 12px; height: 12px; border-radius: 3px; box-sizing: border-box; flex: none; }
+.kb-swatch--mine { background: var(--ink); }
+.kb-swatch--ci { width: 2px; background: var(--ink2); }
+.kb-bars { --kb-bar-w: 28px; display: flex; gap: 18px; border-bottom: 1px solid var(--held); }
+.kb-bars__col { flex: 1; min-width: 0; position: relative; }
+.kb-bar { position: absolute; left: 50%; bottom: 0; width: var(--kb-bar-w); margin-left: calc(var(--kb-bar-w) / -2); border-radius: var(--radius-bar) var(--radius-bar) 0 0; background: var(--held); }
+.kb-bar--mine { background: var(--ink); }
+.kb-bar__ci { position: absolute; left: 50%; margin-left: -1px; width: 2px; background: var(--ink2); }
+.kb-bar__value { position: absolute; left: -12px; right: -12px; text-align: center; font-size: 12px; line-height: 18px; }
+.kb-bars__labels { display: flex; gap: 18px; padding-top: 8px; }
+.kb-bars__name { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 12px; line-height: 1.35; }
+.kb-bars__rank { color: var(--ink3); font-weight: 400; }
+.kb-bars__note { color: var(--sigt); font-weight: 600; }
