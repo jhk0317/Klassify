@@ -1,0 +1,37 @@
+appId: io.github.jhk0317.klassify
+productName: Klassify
+artifactName: ${productName}-${version}-${arch}.${ext}
+directories:
+  output: dist
+  buildResources: build
+asar: true
+files:
+  - out/**
+  - package.json
+extraResources:
+  - from: .stage/engine
+    to: engine
+  - from: .stage/python/${arch}
+    to: python
+  - from: .stage/licenses
+    to: licenses
+mac:
+  target: dmg
+  icon: build/icon/Klassify.icon
+  category: public.app-category.developer-tools
+  minimumSystemVersion: "13.0"
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  # package_mac.mjs turns this on with --sign
+  notarize: false
+dmg:
+  background: null
+  contents:
+    - x: 130
+      y: 150
+    - x: 410
+      y: 150
+      type: link
+      path: /Applications
