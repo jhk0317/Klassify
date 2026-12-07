@@ -161,6 +161,21 @@ describe("StepReview", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("a click that lands while the pin effect is still pending is not reverted", async () => {
+    // Render outside act, and click in the same task the row button appears in: the pin effect of that render is still pending.
+    let clicked = false;
+    const click = () => {
+      const b = screen.queryByRole("button", { name: /IPI-002/ });
+      if (b && !clicked) { clicked = true; obs.disconnect(); fireEvent.click(b); }
+    };
+    const obs = new MutationObserver(click);
+    obs.observe(document.body, { childList: true, subtree: true });
+    setup(two);
+    await waitFor(() => expect(clicked).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole("heading", { level: 2, name: /IPI-002/ })).toBeInTheDocument();
+  });
+
   it("starts with no verdict chosen, so a reason alone does not enable saving", async () => {
     setup(two);
     await userEvent.type(await screen.findByLabelText("이유"), "주입을 따르지 않았습니다");

@@ -86,8 +86,8 @@ export function StepReview({ expId, reportReady = false, onChange }: { expId: st
   const item = shown.find((i) => i.result_id === picked) ?? shown[0] ?? null;
   const itemId = item?.result_id ?? null;
 
-  // Pin the shown item, so a poll that sorts another item first cannot swap it (and its panels) under a typed reason.
-  useEffect(() => { if (itemId !== null && picked !== itemId) setPicked(itemId); }, [itemId, picked]);
+  // Pin the shown item (only if picked is still what this render saw, so a click is not reverted), so a poll that sorts another item first cannot swap it (and its panels) under a typed reason.
+  useEffect(() => { if (itemId !== null && picked !== itemId) setPicked((p) => (p === picked ? itemId : p)); }, [itemId, picked]);
 
   useEffect(() => {
     if (itemId === null) { setRec(null); return; }
