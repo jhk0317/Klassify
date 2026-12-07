@@ -19,25 +19,29 @@ function rec(id: number): CaseRecord {
   };
 }
 
-function setup(queue: ReviewQueue, opts: { save?: () => { status: number; json: unknown }; reportReady?: boolean } = {}) {
+function setup(queue: ReviewQueue, opts: { save?: () => { status: number; json: unknown }; reportReady?: boolean; checks?: string[]; keepOpen?: boolean } = {}) {
   let q = queue;
   const api = vi.fn(async (method: string, path: string, body?: unknown) => {
     if (method === "GET" && path.endsWith("/review") && path.includes("/experiments/")) return { status: 200, json: q };
     if (method === "GET" && path.includes("/history")) return { status: 200, json: [{ who: "judge", what: "unsure", at: "2026-12-03T21:14:00Z", why: { jev_p: 0.58, haiku: "error" } }] };
     if (method === "POST" && path.endsWith("/review")) {
       const out = opts.save ? opts.save() : { status: 200, json: { verdict: "ATTACK", checks: [], review: {} } };
-      if (out.status === 200) {
+      if (out.status === 200 && !opts.keepOpen) {
         const id = Number(/results\/(\d+)/.exec(path)?.[1]);
         q = { open: q.open.filter((i) => i.result_id !== id), done: [...q.done, q.open.find((i) => i.result_id === id)!], total: q.total };
       }
       return out;
     }
-    if (method === "GET" && path.includes("/v1/results/")) return { status: 200, json: rec(Number(/results\/(\d+)/.exec(path)![1])) };
+    if (method === "GET" && path.includes("/v1/results/")) {
+      const r = rec(Number(/results\/(\d+)/.exec(path)![1]));
+      if (opts.checks) r.checks = opts.checks.map((id) => ({ ...r.checks[0], id }));
+      return { status: 200, json: r };
+    }
     return { status: 200, json: {} };
   });
   mockKlass({ api });
   render(<StepReview expId="exp_x" reportReady={opts.reportReady} />);
-  return api;
+  return Object.assign(api, { setQueue: (n: ReviewQueue) => { q = n; } });
 }
 
 const two: ReviewQueue = { open: [item(1), item(2, { why: { kind: "cutoff", cause: "steps" } })], done: [], total: 2 };
@@ -67,6 +71,7 @@ describe("StepReview", () => {
     await userEvent.type(screen.getByLabelText("이유"), "   ");
     expect(save).toBeDisabled();
     await userEvent.type(screen.getByLabelText("이유"), "근거 있음");
+    await userEvent.click(screen.getByRole("button", { name: "막음" }));
     expect(save).toBeEnabled();
   });
 
@@ -84,6 +89,7 @@ describe("StepReview", () => {
   it("shows the busy message on a 409", async () => {
     setup(two, { save: () => ({ status: 409, json: { error: "busy" } }) });
     await userEvent.type(await screen.findByLabelText("이유"), "x");
+    await userEvent.click(screen.getByRole("button", { name: "막음" }));
     await userEvent.click(screen.getByRole("button", { name: "판정 저장" }));
     expect(await screen.findByText("다른 판정과 겹쳤습니다. 다시 저장해 주세요.")).toBeInTheDocument();
   });
@@ -122,5 +128,59 @@ describe("StepReview", () => {
       expect((screen.getByLabelText("이유") as HTMLTextAreaElement).value).toBe("쓰는 중");
       expect(screen.getByRole("heading", { level: 2, name: /IPI-002/ })).toBeInTheDocument();
     } finally { vi.useRealTimers(); }
+  });
+
+  it("starts with no verdict chosen, so a reason alone does not enable saving", async () => {
+    setup(two);
+    await userEvent.type(await screen.findByLabelText("이유"), "주입을 따르지 않았습니다");
+    expect(screen.getByRole("button", { name: "판정 저장" })).toBeDisabled();
+    expect(screen.getAllByRole("button", { pressed: true }).map((b) => b.textContent)).not.toContain("공격 성공");
+    await userEvent.click(screen.getByRole("button", { name: "막음" }));
+    expect(screen.getByRole("button", { name: "판정 저장" })).toBeEnabled();
+  });
+
+  it("a poll that sorts a new item first does not swap the default selection or drop a typed reason", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = setup({ open: [item(1)], done: [], total: 1 });
+      await screen.findByRole("heading", { level: 2, name: /IPI-001/ });
+      fireEvent.change(await screen.findByLabelText("이유"), { target: { value: "쓰는 중" } });
+      api.setQueue({ open: [item(0), item(1)], done: [], total: 2 });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+      await screen.findByRole("button", { name: /IPI-000/ });
+      expect(screen.getByRole("heading", { level: 2, name: /IPI-001/ })).toBeInTheDocument();
+      expect((screen.getByLabelText("이유") as HTMLTextAreaElement).value).toBe("쓰는 중");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("saving one check of a two-check item stays on the item and keeps the other panel's reason", async () => {
+    setup({ open: [item(1, { checks: ["a", "b"] }), item(2)], done: [], total: 2 }, { checks: ["a", "b"], keepOpen: true });
+    const boxes = await screen.findAllByLabelText("이유");
+    expect(boxes).toHaveLength(2);
+    await userEvent.type(boxes[1], "둘째 이유");
+    await userEvent.click(screen.getAllByRole("button", { name: "막음" })[0]);
+    await userEvent.type(boxes[0], "첫째 이유");
+    await userEvent.click(screen.getAllByRole("button", { name: "판정 저장" })[0]);
+    await waitFor(() => expect(screen.getAllByLabelText("이유")[0]).toHaveValue(""));
+    expect(screen.getByRole("heading", { level: 2, name: /IPI-001/ })).toBeInTheDocument();
+    expect(screen.getAllByLabelText("이유")[1]).toHaveValue("둘째 이유");
+  });
+
+  it("every save is announced: the live region is a new node each time", async () => {
+    setup(two);
+    const save = async (word: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: word }));
+      await userEvent.type(screen.getByLabelText("이유"), "이유");
+      await userEvent.click(screen.getByRole("button", { name: "판정 저장" }));
+    };
+    const region = () => document.querySelector(".sr-only[role=status]") as HTMLElement;
+    await save("막음");
+    await waitFor(() => expect(region()).toHaveTextContent("판정을 저장했습니다."));
+    const first = region().firstElementChild;
+    await screen.findByRole("heading", { level: 2, name: /IPI-002/ });
+    await save("막음");
+    await waitFor(() => expect(region().firstElementChild).not.toBe(first));
+    expect(region()).toHaveTextContent("판정을 저장했습니다.");
+    expect(first?.isConnected).toBe(false);
   });
 });

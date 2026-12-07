@@ -179,7 +179,7 @@ const ko = {
     newVerdict: "새 판정",
     reason: "이유",
     reasonPlaceholder: "무엇을 보고 정했는지 적어 주세요",
-    reasonHelp: "이유를 적어야 저장됩니다. 저장하면 지금 판정을 덮고, 앞선 리뷰는 기록에 남습니다.",
+    reasonHelp: "판정을 고르고 이유를 적어야 저장됩니다. 저장하면 지금 판정을 덮고, 앞선 리뷰는 기록에 남습니다.",
     save: "판정 저장",
     saving: "저장하는 중",
     saved: "판정을 저장했습니다.",

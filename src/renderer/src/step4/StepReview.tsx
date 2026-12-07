@@ -69,13 +69,16 @@ export function StepReview({ expId, reportReady = false }: { expId: string; repo
   const [picked, setPicked] = useState<number | null>(null);
   const [rec, setRec] = useState<CaseRecord | null>(null);
   const [reload, setReload] = useState(0);
-  const [notice, setNotice] = useState("");
+  const [saves, setSaves] = useState(0); // counts saves, so the live region is a new node each time and is announced again
 
   const open = queue?.open ?? [];
   const done = queue?.done ?? [];
   const shown = tab === "open" ? open : tab === "done" ? done : [...open, ...done];
   const item = shown.find((i) => i.result_id === picked) ?? shown[0] ?? null;
   const itemId = item?.result_id ?? null;
+
+  // Pin the shown item, so a poll that sorts another item first cannot swap it (and its panels) under a typed reason.
+  useEffect(() => { if (itemId !== null && picked !== itemId) setPicked(itemId); }, [itemId, picked]);
 
   useEffect(() => {
     if (itemId === null) { setRec(null); return; }
@@ -90,11 +93,14 @@ export function StepReview({ expId, reportReady = false }: { expId: string; repo
   }, [item, rec]);
 
   async function saved() {
-    const next = nextOpen(open, itemId);
-    setNotice(r.saved);
+    const before = open;
+    setSaves((n) => n + 1);
     setReload((n) => n + 1);
+    const fresh = await refresh();
+    if (!fresh || fresh.open.some((i) => i.result_id === itemId)) return; // still open: stay, other panels may hold a typed reason
+    const still = new Set(fresh.open.map((i) => i.result_id));
+    const next = nextOpen(before.filter((i) => still.has(i.result_id) || i.result_id === itemId), itemId);
     setPicked(next ? next.result_id : null);
-    await refresh();
   }
 
   if (!queue) {
@@ -154,7 +160,7 @@ export function StepReview({ expId, reportReady = false }: { expId: string; repo
           )}
         </section>
       </div>
-      <p className="sr-only" role="status" aria-live="polite">{notice}</p>
+      <p className="sr-only" role="status" aria-live="polite"><span key={saves}>{saves > 0 ? r.saved : ""}</span></p>
     </main>
   );
 }

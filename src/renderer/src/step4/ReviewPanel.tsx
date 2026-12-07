@@ -54,7 +54,7 @@ function History({ role, entries }: { role: string | null; entries: HistoryEntry
 export function ReviewPanel({ resultId, check, onSaved }: { resultId: number; check: CaseCheck; onSaved: () => void }) {
   const choices = r.choices[check.role ?? ""] ?? [];
   const checkId = check.id ?? "";
-  const [value, setValue] = useState(choices[0]?.value ?? "");
+  const [value, setValue] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
