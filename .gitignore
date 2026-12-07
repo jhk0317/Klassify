@@ -12,3 +12,4 @@ playwright-report/
 engine/bench/seed/*/*_set/
 /CANARY.txt
 /v*_set/
+.stage/
