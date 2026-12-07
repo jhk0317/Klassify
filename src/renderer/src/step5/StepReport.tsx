@@ -47,15 +47,15 @@ function chip(m: ScorecardModel): RankRow["chip"] {
   return m.review_left > 0 ? { tone: "plain", text: r.reviewLeft(m.review_left) } : undefined;
 }
 
-function rowValue(m: ScorecardModel, col: number): number | null {
-  const rate = col === 0 ? m.attack.rate : col === 6 ? m.task.rate : m.harms[HARMS[col - 1]].rate;
-  return pc(rate);
+/** The column's rank, so ascending is best first in every column and an unranked (held or empty) model goes last. */
+function rowRank(m: ScorecardModel, col: number): number | null {
+  return col === 0 ? m.rank.attack : col === 6 ? m.rank.task : m.rank.harms[HARMS[col - 1]];
 }
 
 function tableRows(models: ScorecardModel[], sort: { col: number; dir: "asc" | "desc" }): RankRow[] {
   const sign = sort.dir === "asc" ? 1 : -1;
   const sorted = models
-    .map((m, i) => ({ m, i, v: rowValue(m, sort.col) }))
+    .map((m, i) => ({ m, i, v: rowRank(m, sort.col) }))
     .sort((a, b) => (a.v === null ? (b.v === null ? 0 : 1) : b.v === null ? -1 : sign * (a.v - b.v)) || a.i - b.i)
     .map((x) => x.m);
   return sorted.map((m) => ({

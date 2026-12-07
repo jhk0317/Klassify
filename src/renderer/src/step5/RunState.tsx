@@ -22,7 +22,7 @@ export function RunState({ models, retry }: { models: ScorecardModel[]; retry: R
             {m.partial && <Chip>{r.notePartial}</Chip>}
             {m.batches.length >= 2 && <span className="cap">{`${r.split} ${dates.join(", ")}`}</span>}
             {m.partial && (
-              <Button disabled={retry.busy === `${m.endpoint_id}:rest`} onClick={() => retry.run(m.endpoint_id, "rest")}>
+              <Button disabled={retry.busy !== null} onClick={() => retry.run(m.endpoint_id, "rest")}>
                 {`${m.label} ${r.runRest(m.retry.rest)}`}
               </Button>
             )}

@@ -368,7 +368,7 @@ const ko = {
       maxSteps: (n: number) => `최대 ${n}단계`,
       trials: (n: number) => `시도 ${n}회`,
       probe: (v: string) => `도구 호출 확인 ${v}`,
-      sandbox: (s: string) => (s === "none" ? "샌드박스 없음" : "샌드박스 있음"),
+      sandbox: (s: string) => (s === "absent" ? "샌드박스 없음" : "샌드박스 있음"),
     },
     reviewLeft: (n: number) => `리뷰 ${n}건 남음`,
     seeReview: "남은 리뷰 보기",

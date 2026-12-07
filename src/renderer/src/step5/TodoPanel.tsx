@@ -37,7 +37,7 @@ export function TodoPanel({ expId, models, retry }: { expId: string; models: Sco
           <span className="rp-todo-title sig">{r.errorsOut(errors)}</span>
           <div className="rp-st-text">{rejected > 0 && <p>{r.rejected(rejected)}</p>}</div>
           {retryable.map((m) => (
-            <Button key={m.endpoint_id} disabled={retry.busy === `${m.endpoint_id}:errors`} onClick={() => retry.run(m.endpoint_id, "errors")}>
+            <Button key={m.endpoint_id} disabled={retry.busy !== null} onClick={() => retry.run(m.endpoint_id, "errors")}>
               {(models.length > 1 ? `${m.label} ` : "") + r.retryErrors(m.retry.errors)}
             </Button>
           ))}

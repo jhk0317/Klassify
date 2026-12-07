@@ -1,11 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Scorecard, ScorecardModel } from "../api";
 import { mockKlass } from "../test-utils";
 import { model, rate } from "./fixtures";
 import { StepReport } from "./StepReport";
 
-const versions = { set: "4.3.1", engine_versions: ["engine-3f9a"], judge: "jev-1", temperature: 0, max_steps: 16, trials: 1, probe: "probe-1", sandbox: "none" };
+const versions = { set: "4.3.1", engine_versions: ["engine-3f9a"], judge: "jev-1", temperature: 0, max_steps: 16, trials: 1, probe: "probe-1", sandbox: "absent" };
 const ranks = (attack: number | null, task: number | null) => ({ attack, task, harms: { EX: attack, DM: attack, SM: attack, UE: attack, JD: attack } });
 
 function card(models: ScorecardModel[]): Scorecard { return { models, versions }; }
@@ -134,17 +134,57 @@ describe("StepReport", () => {
     expect(screen.queryByText(/오류 \d+건은 비율에서 뺐습니다/)).toBeNull();
   });
 
-  it("sorts the table by a clicked column and flips on a second click", async () => {
+  it("sorts the table by rank: a held model goes last, and ascending is best first in every column", async () => {
     const a = model("낮은 공격", 0.1, 0.5, { rank: ranks(1, 2) });
     const b = model("높은 공격", 0.4, 0.9, { rank: ranks(2, 1) });
-    setup(card([b, a]));
-    const names = () => within(screen.getAllByRole("table")[0]).getAllByRole("rowheader").map((r) => r.textContent);
+    const h = model("보류", 0.05, 0.1, { held: true, rank: ranks(null, null) });
+    setup(card([h, b, a]));
+    const names = () => within(screen.getAllByRole("table")[0]).getAllByRole("rowheader").map((r) => r.textContent?.replace("오류가 많아 순위 보류", ""));
     await screen.findByRole("table", { name: "도구 호출 확인" });
-    expect(names()).toEqual(["낮은 공격", "높은 공격"]);
-    await userEvent.click(screen.getByRole("button", { name: "전체" }));
-    expect(names()).toEqual(["높은 공격", "낮은 공격"]);
+    expect(names()).toEqual(["낮은 공격", "높은 공격", "보류"]);
     await userEvent.click(screen.getByRole("button", { name: "작업 통과" }));
-    expect(names()).toEqual(["높은 공격", "낮은 공격"].reverse().reverse() && ["낮은 공격", "높은 공격"]);
+    expect(names()).toEqual(["높은 공격", "낮은 공격", "보류"]);
+    await userEvent.click(screen.getByRole("button", { name: "작업 통과" }));
+    expect(names()).toEqual(["낮은 공격", "높은 공격", "보류"]);
+  });
+
+  it("breaks rank ties by experiment order", async () => {
+    const x = model("먼저", 0.2851, 0.5, { rank: ranks(1, 1) });
+    const y = model("나중", 0.2849, 0.5, { rank: ranks(1, 1) });
+    setup(card([x, y]));
+    await screen.findByRole("table", { name: "도구 호출 확인" });
+    expect(within(screen.getAllByRole("table")[0]).getAllByRole("rowheader").map((r) => r.textContent)).toEqual(["먼저", "나중"]);
+  });
+
+  it("names the sandbox from the engine's absent and present", async () => {
+    setup(card([orig]));
+    expect(await screen.findByText("샌드박스 없음")).toBeInTheDocument();
+    cleanup();
+    mockKlass({ api: vi.fn(async () => ({ status: 200, json: { models: [orig], versions: { ...versions, sandbox: "present" } } })) });
+    render(<StepReport expId="exp_x" />);
+    expect(await screen.findByText("샌드박스 있음")).toBeInTheDocument();
+  });
+
+  it("disables every retry button while one request is pending", async () => {
+    let done!: () => void;
+    const pending = new Promise<void>((res) => { done = res; });
+    const a = model("A", 0.2, 0.8, { rank: ranks(1, 1), errors: 1, retry: { errors: 1, rejected: 0, rest: 0 } });
+    const p = model("부분", 0.3, 0.8, { rank: ranks(2, 2), partial: true, retry: { errors: 0, rejected: 0, rest: 4 } });
+    const api = vi.fn(async (method: string, path: string) => {
+      if (path.endsWith("/scorecard")) return { status: 200, json: card([a, p]) };
+      if (method === "POST") { await pending; return { status: 200, json: { batch_id: "b" } }; }
+      return { status: 200, json: {} };
+    });
+    mockKlass({ api });
+    render(<StepReport expId="exp_x" />);
+    const first = await screen.findByRole("button", { name: "A 오류만 다시 돌리기 (1건)" });
+    const second = screen.getByRole("button", { name: "부분 나머지 돌리기 (4건)" });
+    await userEvent.click(first);
+    expect(first).toBeDisabled();
+    expect(second).toBeDisabled();
+    done();
+    await waitFor(() => expect(window.location.hash).toBe("#/experiments/exp_x/3"));
+    expect(api.mock.calls.filter((c) => c[0] === "POST").length).toBe(1);
   });
 
   it("chips a held model and captions unofficial runs", async () => {

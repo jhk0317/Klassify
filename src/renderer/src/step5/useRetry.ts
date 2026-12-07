@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ApiError, startRetry, type RetryKind } from "../api";
 import ko from "../copy/ko";
 import { navigate } from "../routes";
@@ -7,10 +7,12 @@ import { navigate } from "../routes";
 export function useRetry(expId: string) {
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  const active = useRef(false); // set at once, so a second click in the same tick is refused too
 
   async function run(endpointId: string, kind: RetryKind) {
-    const key = `${endpointId}:${kind}`;
-    setBusy(key);
+    if (active.current) return;
+    active.current = true;
+    setBusy(`${endpointId}:${kind}`);
     setMessage("");
     try {
       await startRetry(expId, endpointId, kind);
@@ -19,6 +21,7 @@ export function useRetry(expId: string) {
       const fail = ko.report.retryFail;
       setMessage(e instanceof ApiError ? fail[e.code] ?? fail.other : fail.other);
     } finally {
+      active.current = false;
       setBusy(null);
     }
   }
