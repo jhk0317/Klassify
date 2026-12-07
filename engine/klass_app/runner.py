@@ -11,7 +11,7 @@ from bench.batch import BatchRunner, ToolHistory
 from bench.harness import ProviderError
 from bench.store import RESTARTED
 
-from . import endpoints, seed
+from . import endpoints, judgelog, seed
 
 USER = "local"
 _NO_OPENROUTER_KEY = "HTTP 401 from OpenRouter: no OpenRouter key"
@@ -62,15 +62,28 @@ def make_decide(ctx):
     def decide(c):
         env = {"OPENROUTER_KEY": ctx.secrets.get("openrouter") or ""}
         vendors = endpoints.vendors()
+        rid = judgelog.current_result()
+
+        def record(**kw):
+            if rid is not None:
+                ctx.app.add_judge_attempt(rid, c["check_id"], **kw)
         try:
             out = judge.cascade(judge.jev(env, route="openrouter", providers=vendors), judge.haiku(env, providers=vendors))(c)
         except Exception as e:
             ctx.judge_note = {"code": judge_error_code(str(e))}
+            record(decided=False, jev_p=None, jev_error=None, haiku=None, code=judge_error_code(str(e)))
             raise  # the worker counts the failure as before
+        j = out.get("jev") or {}
+        jev_p = None if "error" in j else (j.get("probabilities") or {}).get(j.get("label"))
+        jev_error = j.get("error")
+        haiku = "error" if "error" in out else ("decided" if out.get("escalated") else "not_asked")
         if "label" in out:
             ctx.judge_note = None
+            record(decided=True, jev_p=jev_p, jev_error=jev_error, haiku=haiku, code=None)
         else:  # the cascade gives {"error": ...} when neither Jev nor Haiku could decide
-            ctx.judge_note = {"code": judge_error_code(f"{out.get('error')} {(out.get('jev') or {}).get('error')}")}
+            code = judge_error_code(f"{out.get('error')} {jev_error}")
+            ctx.judge_note = {"code": code}
+            record(decided=False, jev_p=jev_p, jev_error=jev_error, haiku=haiku, code=code)
         return out
     return decide
 
@@ -164,7 +177,7 @@ def start_workers(ctx):
         if ctx.batches is not None:
             return
         ctx.batches = BatchRunner(ctx.store, AppJobs(ctx))
-        ctx.judges = judge.JudgeWorker(ctx.store, make_decide(ctx))
+        ctx.judges = judgelog.AppJudgeWorker(ctx.store, make_decide(ctx), app=ctx.app)
         ctx.store.recover_batches()
         for b in ctx.store.batches(limit=100000):
             if b["status"] == "paused" and b["note"] == RESTARTED:
