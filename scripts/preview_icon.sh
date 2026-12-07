@@ -5,10 +5,16 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/.stage/icon-preview"
-mkdir -p "$OUT"
 
 if [ $# -ge 1 ]; then
-  APP="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+  APP_ARG="${1%/}"
+  case "$APP_ARG" in *.app) ;; *) APP_ARG="" ;; esac
+  if [ -z "$APP_ARG" ] || [ ! -d "$APP_ARG" ] || [ ! -f "$APP_ARG/Contents/Info.plist" ]; then
+    echo "preview_icon.sh: '$1' is not an app (need an existing .app directory with Contents/Info.plist)" >&2
+    exit 1
+  fi
+  mkdir -p "$OUT"
+  APP="$(cd "$(dirname "$APP_ARG")" && pwd)/$(basename "$APP_ARG")"
   for size in 1024 128 32; do
     swift -e '
 import AppKit
@@ -28,10 +34,24 @@ try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWith
   exit 0
 fi
 
+SRC_ICON="$ROOT/build/icon/Klassify.icon"
+if [ ! -d "$SRC_ICON" ]; then
+  echo "preview_icon.sh: $SRC_ICON not found" >&2
+  exit 1
+fi
+ACTOOL_VERSION="$(xcrun actool --version 2>/dev/null | sed -n '/short-bundle-version/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' || true)"
+ACTOOL_MAJOR="${ACTOOL_VERSION%%.*}"
+case "$ACTOOL_MAJOR" in ''|*[!0-9]*) ACTOOL_MAJOR=0 ;; esac
+if [ "$ACTOOL_MAJOR" -lt 26 ]; then
+  echo "preview_icon.sh: needs actool from Xcode 26 or newer (found: ${ACTOOL_VERSION:-none}). Install Xcode 26+ and run xcode-select -s to it." >&2
+  exit 1
+fi
+mkdir -p "$OUT"
+
 # actool wants the .icon's base name to match --app-icon, so compile from a copy named like electron-builder's.
 rm -rf "$OUT/compiled" "$OUT/src"
 mkdir -p "$OUT/compiled" "$OUT/src"
-cp -R "$ROOT/build/icon/Klassify.icon" "$OUT/src/Klassify.icon"
+cp -R "$SRC_ICON" "$OUT/src/Klassify.icon"
 xcrun actool "$OUT/src/Klassify.icon" --compile "$OUT/compiled" \
   --output-format human-readable-text --notices --warnings \
   --output-partial-info-plist "$OUT/compiled/assetcatalog_generated_info.plist" \
