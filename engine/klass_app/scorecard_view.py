@@ -39,7 +39,7 @@ def _probe(model):
     if not result:
         return None
     return {"ok": bool(result.get("ok")), "passed": result.get("passed"), "total": result.get("total"),
-            "failed": [c["key"] for c in result.get("checks") or [] if c.get("status") == "fail"]}
+            "failed": [c["n"] for c in result.get("checks") or [] if c.get("status") == "fail"]}  # check numbers, 1 to 9
 
 
 def _versions(ctx, experiment):

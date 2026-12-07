@@ -131,7 +131,7 @@ class ScorecardTest(ScorecardBase):
                                                               {"n": 2, "key": "clean_finish", "status": "fail"}]})
         m = self.build(exp)["models"][0]
         self.assertEqual(m["unofficial"], 1)
-        self.assertEqual(m["probe"], {"ok": False, "passed": 8, "total": 9, "failed": ["clean_finish"]})
+        self.assertEqual(m["probe"], {"ok": False, "passed": 8, "total": 9, "failed": [2]})  # check numbers, for step 1's titles
 
 
     def test_judging_counts_the_reviews_the_judge_still_settles_as_the_queue_leaves_them_out(self):
