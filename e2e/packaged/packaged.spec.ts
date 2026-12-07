@@ -1,6 +1,6 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { execFileSync } from "child_process";
-import { existsSync, mkdtempSync, statSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { mountDmg, type MountedDmg } from "./dmg";
@@ -9,6 +9,8 @@ type Api = { status: number; json: any };
 type EngineState = { state: string; detail?: string; kind?: string };
 
 let dmg: MountedDmg;
+
+const escapeRegExp = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 test.beforeAll(() => {
   const path = process.env.KLASS_DMG;
@@ -21,9 +23,9 @@ test.afterAll(() => {
 });
 
 /** The packaged app gets only this env. KLASS_PYTHON and KLASS_SEED_PATH are traps it must ignore. */
-function launch(dataDir: string): Promise<ElectronApplication> {
+function launch(dataDir: string, exe: string = dmg.exe): Promise<ElectronApplication> {
   return electron.launch({
-    executablePath: dmg.exe,
+    executablePath: exe,
     args: [],
     env: {
       HOME: process.env.HOME ?? "",
@@ -51,14 +53,32 @@ test("the packaged app starts its own Python and opens the set", async () => {
     const page = await app.firstWindow();
     await untilReady(page);
     const health = await call(page, "/v1/health");
-    expect(health.json.python_path.startsWith(`${dmg.resources}/python/`)).toBe(true);
-    expect(health.json.python.startsWith("3.12.")).toBe(true);
+    expect(health.json.python_path).toMatch(new RegExp("^" + escapeRegExp(`${dmg.resources}/python/`)));
+    expect(health.json.python).toMatch(/^3\.12\./);
     const set = await call(page, "/v1/sets/current");
     expect(set.json.cases).toBe(757);
     expect(set.json.arms.attack).toBe(299);
     expect(existsSync(join(dataDir, "bench.db"))).toBe(true);
   } finally {
     await app.close();
+  }
+});
+
+test("running the app leaves its signature valid", async () => {
+  // a read-only dmg cannot show a changed bundle, so run a copy out of it and verify that copy afterwards
+  const work = mkdtempSync(join(tmpdir(), "klass-copy-"));
+  const copy = join(work, "Klassify.app");
+  try {
+    execFileSync("/usr/bin/ditto", [dmg.app, copy]);
+    const app = await launch(join(work, "data"), join(copy, "Contents", "MacOS", "Klassify"));
+    try {
+      await untilReady(await app.firstWindow());
+    } finally {
+      await app.close();
+    }
+    execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", copy], { stdio: "pipe" });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 });
 

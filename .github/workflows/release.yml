@@ -29,7 +29,7 @@ jobs:
           - arch: x64
             runner: macos-26-intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A tag that differs from package.json stops the release before anything is built.
@@ -89,6 +89,7 @@ jobs:
           trap '/usr/bin/hdiutil detach "$mnt" >/dev/null 2>&1 || /usr/bin/hdiutil detach -force "$mnt" >/dev/null 2>&1 || true' EXIT
           app="$mnt/Klassify.app"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+          /usr/bin/xcrun stapler validate "$app"
           out=$(/usr/sbin/spctl --assess --type execute --verbose "$app" 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           case "$out" in *"Notarized Developer ID"*) ;; *) echo "the app is not a Notarized Developer ID build" >&2; exit 1 ;; esac

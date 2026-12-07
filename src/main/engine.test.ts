@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync } from "fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { EngineStartError, engineEnv, resolvePython, startEngine, type EngineHandle } from "./engine";
@@ -97,5 +97,53 @@ describe("engineEnv", () => {
     const dev = engineEnv({ ...base, PYTHONHOME: "/elsewhere" }, false);
     expect(dev.PYTHONHOME).toBe("/elsewhere");
     expect("PYTHONNOUSERSITE" in dev).toBe(false);
+  });
+});
+
+describe("the bundle stays unchanged", () => {
+  // A fake Python that records its argv and the env it sees, then runs the real python3.
+  function recorder() {
+    const dir = mkdtempSync(join(tmpdir(), "klass-rec-"));
+    const log = join(dir, "calls.log");
+    const py = join(dir, "python3");
+    writeFileSync(
+      py,
+      `#!/bin/sh\n{ echo "ARGV $*"; echo "BYTECODE=$PYTHONDONTWRITEBYTECODE"; echo "HOME_SET=\${PYTHONHOME:-unset}"; echo "--"; } >> "${log}"\nexec python3 "$@"\n`,
+    );
+    chmodSync(py, 0o755);
+    return { py, calls: () => readFileSync(log, "utf8").split("--\n").filter(Boolean) };
+  }
+
+  for (const packaged of [false, true]) {
+    it(`the version check and the engine both run with -B / PYTHONDONTWRITEBYTECODE=1 (packaged=${packaged})`, async () => {
+      const was = process.env.PYTHONHOME;
+      delete process.env.PYTHONHOME;
+      const r = recorder();
+      const handle = await startEngine(opts({ python: r.py, packaged }));
+      try {
+        const [check, engine] = r.calls();
+        expect(check).toMatch(/^ARGV -B -c /);
+        expect(check).toContain("BYTECODE=1");
+        expect(engine).toContain("BYTECODE=1");
+      } finally {
+        await handle.stop();
+        if (was !== undefined) process.env.PYTHONHOME = was;
+      }
+    });
+  }
+
+  it("a packaged app drops PYTHONHOME for the version check too", async () => {
+    const was = process.env.PYTHONHOME;
+    process.env.PYTHONHOME = "/elsewhere";
+    const r = recorder();
+    try {
+      // the fake runs the real python3 with PYTHONHOME unset by the recorder's own exec only if it was dropped
+      const h = await startEngine(opts({ python: r.py, packaged: true }));
+      await h.stop();
+      expect(r.calls()[0]).toContain("HOME_SET=unset");
+    } finally {
+      if (was === undefined) delete process.env.PYTHONHOME;
+      else process.env.PYTHONHOME = was;
+    }
   });
 });

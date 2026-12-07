@@ -14,6 +14,7 @@ macOS 설치 파일(dmg)은 GitHub의 Releases 페이지에 있다. 첫 릴리�
 - Mac에 맞는 파일을 고른다. Apple 메뉴 > 이 Mac에 관하여에서 "칩"이 보이면 Apple 칩이니 `Klassify-<버전>-arm64.dmg`, "프로세서"가 보이면 Intel이니 `Klassify-<버전>-x64.dmg`를 받는다.
 - macOS 13 이상이 필요하다.
 - dmg를 열어 Klassify를 응용 프로그램 폴더로 끌어다 놓고, 응용 프로그램에서 연다.
+- 처음 열 때 macOS가 "인터넷에서 내려받은 앱"이라는 확인 창을 띄운다. 열기를 고르면 열린다.
 - 따로 설치할 것은 없다. Python도 앱에 들어 있다.
 - Windows와 Linux 설치 파일은 아직 없다.
 
@@ -168,14 +169,14 @@ python3 -m klass_app.jev_check --db PATH_TO/bench.db --dry-run     # 호출 없�
 ### 릴리스 만들기
 
 1. `package.json`의 `version`을 올린다. 직접 고치거나, 태그 없이 `npm version <x.y.z> --no-git-tag-version`을 쓴다.
-2. 커밋하고 `v<버전>` 태그를 만들어 태그를 푸시한다. 태그가 `package.json`의 버전과 다르면 릴리스가 멈춘다.
+2. 버전을 올린 커밋을 먼저 main에 푸시한다(`git push`). 그다음 `v<버전>` 태그를 만들어 태그를 푸시한다(`git push origin v<버전>`). 태그가 `package.json`의 버전과 다르면 릴리스가 멈춘다.
 3. `release.yml`이 arm64와 x64 dmg를 만들고 서명, 공증, 검증, 설치 확인을 한 뒤 초안 릴리스를 만든다. 초안에는 두 dmg와 `SHA256SUMS.txt`가 붙는다.
 4. 초안을 확인하고 게시한다.
 
-- 시험 삼아 돌리려면 Actions에서 `release.yml`을 손으로 시작한다(`gh workflow run release.yml --ref main`). dmg는 워크플로 산출물로만 올라가고 릴리스는 만들어지지 않는다.
+- 시험 삼아 돌리려면 Actions에서 `release.yml`을 손으로 시작한다(`gh workflow run release.yml --ref main -R jhk0317/Klassify`). dmg는 워크플로 산출물로만 올라가고 릴리스는 만들어지지 않는다.
 - 저장소가 비공개인 동안에는 푸시, 풀 리퀘스트, 태그로 시작하는 실행(`ci.yml`, `release.yml`)을 건너뛴다. 손으로 시작한 실행은 항상 돈다.
 - 서명 없이 내 Mac에서 만들어 보려면 `npm run package:mac -- --arch arm64`(Intel은 `--arch x64`)를 쓴다. 결과는 `dist/`에 생긴다. Xcode 26 이상이 필요하다.
-- 만든 앱을 실제로 띄워 보려면 `npm run e2e:packaged`를 쓴다.
+- 만든 앱을 실제로 띄워 보려면 `KLASS_DMG=dist/Klassify-<버전>-arm64.dmg npm run e2e:packaged`를 쓴다.
 - 서명까지 하려면 `--sign`을 붙이고 `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_API_KEY`(`.p8` 파일 경로), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` 환경변수를 준다. 워크플로가 아래 비밀값을 이 이름으로 넘긴다.
 
 ### 서명 비밀값

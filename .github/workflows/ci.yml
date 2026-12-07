@@ -39,6 +39,7 @@ jobs:
       - run: npm run typecheck
       - run: npx vitest run
       - run: npm run engine:seed
+      - run: npm run engine:seed:pack
       - run: npm run engine:test
       - run: npm run bench:test
       - run: npm run e2e

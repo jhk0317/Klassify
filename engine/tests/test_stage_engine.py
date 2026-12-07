@@ -4,10 +4,10 @@ import os
 import shutil
 import tempfile
 import unittest
+import zipfile
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(ENGINE)
-SEED_ZIP = os.path.join(ENGINE, "data", "bench-4.3.1.db.zip")
 
 
 def _load():
@@ -20,14 +20,18 @@ def _load():
 se = _load()
 
 
-@unittest.skipUnless(os.path.isfile(SEED_ZIP), "run npm run engine:seed && npm run engine:seed:pack first")
 class StageEngineTest(unittest.TestCase):
     def setUp(self):
-        self.out = os.path.join(tempfile.mkdtemp(), "engine")
-        self.addCleanup(shutil.rmtree, os.path.dirname(self.out), True)
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        self.out = os.path.join(work, "engine")
+        # a stand-in: staging copies the zip as it is, so the test needs no real seed and never skips
+        self.seed_zip = os.path.join(work, "stand-in.zip")
+        with zipfile.ZipFile(self.seed_zip, "w") as z:
+            z.writestr("stand-in.txt", "x")
 
     def test_stages_runtime_files(self):
-        rels = se.stage(ENGINE, self.out, SEED_ZIP)
+        rels = se.stage(ENGINE, self.out, self.seed_zip)
         for want in ("klass_app/__main__.py", "bench/prompts.json", "bench/providers.py",
                      "ENGINE_SOURCE.json", "data/bench-4.3.1.db.zip"):
             self.assertIn(want, rels)
@@ -35,7 +39,7 @@ class StageEngineTest(unittest.TestCase):
         self.assertTrue([r for r in rels if r.startswith("bench/tools/") and r.endswith("_tools_meta.json")])
 
     def test_leaves_out_tests_seed_and_caches(self):
-        rels = se.stage(ENGINE, self.out, SEED_ZIP)
+        rels = se.stage(ENGINE, self.out, self.seed_zip)
         for r in rels:
             for bad in ("tests/", "seed/", "__pycache__", "run_bench_tests.py", "run_tests.sh"):
                 self.assertNotIn(bad, r)
@@ -47,7 +51,7 @@ class StageEngineTest(unittest.TestCase):
         os.makedirs(self.out)
         with open(os.path.join(self.out, "junk.txt"), "w") as f:
             f.write("x")
-        se.stage(ENGINE, self.out, SEED_ZIP)
+        se.stage(ENGINE, self.out, self.seed_zip)
         self.assertFalse(os.path.exists(os.path.join(self.out, "junk.txt")))
 
 

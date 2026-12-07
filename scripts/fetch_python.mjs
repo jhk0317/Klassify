@@ -64,7 +64,7 @@ function isStaged(arch, dest) {
     join(STAGE, "licenses", "CERTIFI-LICENSE.txt"),
   ];
   try {
-    return needed.every(existsSync) && readFileSync(join(dest, ".pins"), "utf8") === stamp(arch);
+    return needed.every(existsSync) && readFileSync(`${dest}.pins`, "utf8") === stamp(arch);
   } catch {
     return false;
   }
@@ -106,10 +106,12 @@ export async function fetchPython(arch) {
     cpSync(pyLicense, join(STAGE, "licenses", "PYTHON-LICENSE.txt"));
     cpSync(certifiLicense, join(STAGE, "licenses", "CERTIFI-LICENSE.txt"));
 
-    writeFileSync(join(root, ".pins"), stamp(arch));
     mkdirSync(dirname(dest), { recursive: true });
     rmSync(dest, { recursive: true, force: true });
+    rmSync(`${dest}.pins`, { force: true });
     renameSync(root, dest);
+    // the stamp lives beside the folder: the folder itself is copied into the app
+    writeFileSync(`${dest}.pins`, stamp(arch));
     console.log(`python ${PINS.python} (${arch}) staged at ${dest}`);
   } finally {
     rmSync(work, { recursive: true, force: true });

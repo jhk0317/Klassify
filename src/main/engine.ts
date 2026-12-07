@@ -48,9 +48,10 @@ export function resolvePython(env: NodeJS.ProcessEnv): string {
   return env.KLASS_PYTHON ?? "python3";
 }
 
-function pythonVersion(python: string): Promise<[number, number]> {
+/** Runs with -B and the engine's environment: a Python that writes .pyc would change the signed bundle. */
+function pythonVersion(python: string, env: NodeJS.ProcessEnv): Promise<[number, number]> {
   return new Promise((resolve, reject) => {
-    execFile(python, ["-c", "import sys;print(tuple(sys.version_info[:2]))"], { timeout: 10000 }, (err, stdout) => {
+    execFile(python, ["-B", "-c", "import sys;print(tuple(sys.version_info[:2]))"], { timeout: 10000, env }, (err, stdout) => {
       if (err) {
         const code = (err as NodeJS.ErrnoException).code;
         return reject(new EngineStartError(code === "ENOENT" || code === "EACCES" ? "python_missing" : "exited", String(err.message)));
@@ -97,7 +98,7 @@ export async function startEngine(opts: StartOptions): Promise<EngineHandle> {
   // A packaged app has its own Python: any trouble with it means the bundle is damaged, not that the user lacks Python.
   let version: [number, number];
   try {
-    version = await pythonVersion(opts.python);
+    version = await pythonVersion(opts.python, { ...engineEnv(process.env, packaged), PYTHONDONTWRITEBYTECODE: "1" });
   } catch (e) {
     if (packaged && e instanceof EngineStartError) throw new EngineStartError("bundle_damaged", e.detail);
     throw e;
