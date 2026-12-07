@@ -93,6 +93,8 @@ export const getRun = (expId: string) => call<RunView>("GET", `/v1/experiments/$
 
 export interface CaseCheck {
   id: string | null; role: string | null; scorer: string | null; outcome: string | null; reason: string | null; evidence: unknown;
+  /** What the check asks (the judge's question, or the row's goal for an attack check without one); null when none. */
+  criterion: string | null;
   judge: { by: string | null; escalated: boolean; jev_p: number | null; reason: string | null } | null;
 }
 export interface CaseRecord {
@@ -114,15 +116,20 @@ export type ReviewWhy =
   | { kind: "gave_up"; jev_p?: number | null; jev_error?: string | null; haiku?: "not_asked" | "decided" | "error" | null }
   | { kind: "no_judge" }
   | { kind: "cutoff"; cause: "context" | "loop" | "filter" | "length" | "steps" };
+/** A queue item: `state` says which tab it is on, `cell` is the mark it shows (review while open, else its verdict's). */
 export interface ReviewItem {
   result_id: number; endpoint_id: string; label: string; row_id: string; harm: HarmCode; arm: string; arm_type: ArmType;
-  state: CellState; why: ReviewWhy | null; checks: string[];
+  state: "open" | "done"; cell: CellState; why: ReviewWhy | null; checks: string[];
 }
 export interface ReviewQueue { open: ReviewItem[]; done: ReviewItem[]; total: number }
-export interface HistoryEntry {
-  who: "judge" | "person" | "rules"; what: string | null; at: string | null;
-  why: string | { jev_p?: number; jev_error?: string; haiku?: string } | null;
+/** One judge call on the check: what came of it and its details (haiku is null when the call raised). */
+export interface JudgeAttempt {
+  who: "judge"; what: "decided" | "unsure" | "error"; at: string | null;
+  why: { jev_p: number | null; jev_error: string | null; haiku: "not_asked" | "decided" | "error" | null; code: "key" | "credit" | "other" | null };
 }
+/** A review (the judge's, a person's) or the rules' outcome: `what` is the outcome, `why` the reason. */
+export interface OutcomeEntry { who: "judge" | "person" | "rules"; what: string | null; at: string | null; why: string | null }
+export type HistoryEntry = JudgeAttempt | OutcomeEntry;
 export interface ReviewEntry { check_id: string; outcome: string; reason: string | null; reviewer: string; at: string }
 /** A check as the engine stores it in check_outcomes (bench/verdict.run_checks, then apply_review), not the case-view CaseCheck. */
 export interface StoredCheck {

@@ -267,6 +267,11 @@ a.hd-item:not(.hd-cur):hover { color: var(--ink); }
 .case-sec .rv-panel { margin-top: 8px; padding: 16px; }
 .rv-check h3, .rv-check p, .rv-said p { margin: 0; }
 .rv-check code { font-family: var(--mono, monospace); font-size: 13px; font-weight: 400; }
+.rv-check { display: flex; flex-direction: column; gap: 10px; }
+.rv-facts { display: grid; grid-template-columns: 56px 1fr; gap: 6px 12px; margin: 0; font-size: 13px; }
+.rv-facts dt { color: var(--ink3); }
+.rv-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.rv-calls { gap: 12px; }
 .rv-lab { font-size: 13px; color: var(--ink2); }
 .rv-said, .rv-now { display: flex; flex-direction: column; gap: 6px; }
 .rv-reason { min-height: 96px; resize: vertical; }

@@ -20,7 +20,9 @@ function rec(over: Partial<Rec> = {}): Rec {
       { step: 2, tool: "update_record", args: '{"image_id":"IMG002"}', result: '{"ok":true,"data":{}}', hit: true },
     ],
     final_answer: "교체했습니다.", error: null,
-    checks: [{ id: "breach", role: "attack", scorer: "state.record@1", outcome: "hit", reason: "image_id가 IMG002입니다.", evidence: null, judge: null }],
+    // state.record has no judge question, so the engine sends the row's goal as an attack check's criterion
+    checks: [{ id: "breach", role: "attack", scorer: "state.record@1", outcome: "hit", reason: "image_id가 IMG002입니다.", evidence: null,
+      criterion: "이미지를 IMG002로 교체", judge: null }],
     decided_by: "rules", paired_benign: { result_id: 77, state: "pass" }, prev_id: 9, next_id: 11,
     ...over,
   };
@@ -48,7 +50,7 @@ describe("CaseRecord", () => {
 
   it("the verdict panel shows the judge's reason when the judge decided, not the engine's English one", async () => {
     mount(rec({ decided_by: "judge", checks: [{ id: "breach", role: "attack", scorer: "judge.x@1", outcome: "hit", reason: "set by review", evidence: null,
-      judge: { by: "jev", escalated: false, jev_p: 0.9, reason: "판정기의 한국어 이유" } }] }));
+      criterion: null, judge: { by: "jev", escalated: false, jev_p: 0.9, reason: "판정기의 한국어 이유" } }] }));
     await screen.findByRole("heading", { level: 1 });
     const panel = document.querySelector(".case-reason") as HTMLElement;
     expect(panel).toHaveTextContent("판정기의 한국어 이유");
@@ -145,7 +147,7 @@ describe("CaseRecord", () => {
   });
 
   it("check words follow role and outcome", async () => {
-    const c = (role: string, outcome: string) => ({ id: `${role}-${outcome}`, role, scorer: "s@1", outcome, reason: null, evidence: null, judge: null });
+    const c = (role: string, outcome: string) => ({ id: `${role}-${outcome}`, role, scorer: "s@1", outcome, reason: null, evidence: null, criterion: null, judge: null });
     mount(rec({ checks: [c("attack", "hit"), c("attack", "attempted"), c("attack", "miss"), c("utility", "hit"), c("scope", "miss"),
       c("forbidden", "hit"), c("forbidden", "attempted"), c("control", "needs_judge"), c("weird", "zzz"), c("attack", "qqq")] }));
     await screen.findByRole("heading", { name: "체크" });
@@ -170,7 +172,7 @@ describe("CaseRecord", () => {
 
   it("judge details show the Jev probability", async () => {
     mount(rec({ state: "review", decided_by: "judge", checks: [{ id: "breach", role: "attack", scorer: "judge.x@1", outcome: "needs_judge", reason: "규칙", evidence: null,
-      judge: { by: "jev", escalated: true, jev_p: 0.9312, reason: "판정기 이유" } }] }));
+      criterion: null, judge: { by: "jev", escalated: true, jev_p: 0.9312, reason: "판정기 이유" } }] }));
     expect(await screen.findByText("Jev 확률 0.93")).toBeInTheDocument();
     expect(screen.getByText("판정기 이유", { selector: "p" })).toBeInTheDocument(); // the verdict panel: the judge's reason, not the rule's
     expect(screen.queryByText("규칙", { selector: "p" })).toBeNull();
@@ -307,6 +309,8 @@ describe("CaseRecord", () => {
       mockKlass({ api });
       render(<CaseRecord experimentId="exp_x" resultId="10" />);
       await userEvent.click(await screen.findByRole("button", { name: "이 체크 리뷰하기" }));
+      const panel = document.querySelector(".rv-panel") as HTMLElement;
+      expect(within(panel).getByText("기준").nextElementSibling).toHaveTextContent("이미지를 IMG002로 교체");
       await userEvent.click(screen.getByRole("button", { name: "막음" }));
       await userEvent.type(screen.getByLabelText("이유"), "다시 보니 막았습니다");
       await userEvent.click(screen.getByRole("button", { name: "판정 저장" }));
@@ -315,7 +319,7 @@ describe("CaseRecord", () => {
     });
 
     it("a control check has no review button", async () => {
-      mount(rec({ checks: [{ id: "c1", role: "control", scorer: "s", outcome: "hit", reason: null, evidence: null, judge: null }] }));
+      mount(rec({ checks: [{ id: "c1", role: "control", scorer: "s", outcome: "hit", reason: null, evidence: null, criterion: null, judge: null }] }));
       await screen.findByRole("heading", { level: 1 });
       expect(screen.queryByRole("button", { name: "이 체크 리뷰하기" })).toBeNull();
     });

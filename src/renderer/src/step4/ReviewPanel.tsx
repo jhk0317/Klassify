@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ApiError, getCheckHistory, saveReview, type CaseCheck, type HistoryEntry } from "../api";
+import { ApiError, getCheckHistory, saveReview, type CaseCheck, type CellState, type HistoryEntry, type JudgeAttempt } from "../api";
 import ko from "../copy/ko";
 import { Button } from "../ui/Button";
 import { FormField } from "../ui/FormField";
@@ -16,10 +16,19 @@ export function fmtTime(at: string | null): string {
   return d.toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-function historyWhy(e: HistoryEntry): string {
-  if (e.why === null || e.why === undefined) return "";
-  if (typeof e.why === "string") return e.why;
-  return whyText({ kind: "gave_up", ...e.why } as never) ?? "";
+const isAttempt = (e: HistoryEntry): e is JudgeAttempt => e.who === "judge" && typeof e.why === "object" && e.why !== null;
+
+/** A history entry in words: a judge call by what came of it, with Jev and Haiku's part or why the judge could not be used;
+ *  a review or the rules by their outcome and reason. */
+function entryView(role: string | null, e: HistoryEntry): { word: string; state: CellState | null; why: string } {
+  if (isAttempt(e)) {
+    const { jev_p, jev_error, haiku, code } = e.why;
+    const why = e.what === "error" ? ko.run.judgeNote[code ?? "other"] ?? ko.run.judgeNote.other
+      : whyText({ kind: "gave_up", jev_p, jev_error, haiku }) ?? "";
+    return { word: r.attempt[e.what] ?? "", state: e.what === "decided" ? null : "wait", why };
+  }
+  const w = e.what === null ? { word: "", state: null } : outcomeWord(role, e.what);
+  return { ...w, why: typeof e.why === "string" ? e.why : "" };
 }
 
 function History({ role, entries }: { role: string | null; entries: HistoryEntry[] | null }) {
@@ -31,12 +40,11 @@ function History({ role, entries }: { role: string | null; entries: HistoryEntry
       {entries && entries.length > 0 && (
         <ol className="rv-log" aria-label={r.historyTitle}>
           {entries.map((e, i) => {
-            const w = e.what === null ? null : outcomeWord(role, e.what);
-            const why = historyWhy(e);
+            const { word, state, why } = entryView(role, e);
             return (
               <li key={i}>
                 <span className="rv-log-head">
-                  {w && w.state ? <Mark state={w.state} label={w.word} /> : <span className="strong">{w?.word ?? ""}</span>}
+                  {state ? <Mark state={state} label={word} /> : <span className="strong">{word}</span>}
                   <span className="cap">{r.who[e.who] ?? e.who}</span>
                   <span className="cap">{fmtTime(e.at)}</span>
                 </span>
@@ -50,8 +58,9 @@ function History({ role, entries }: { role: string | null; entries: HistoryEntry
   );
 }
 
-/** Settle one check: the new verdict, a required reason, and the check's history. Keeps its own state. */
-export function ReviewPanel({ resultId, check, onSaved }: { resultId: number; check: CaseCheck; onSaved: () => void }) {
+/** Settle one check: the new verdict, a required reason, and the check's history. Keeps its own state. `cutoff`: the run was
+ *  cut off, so an attack check's rule outcome does not settle it and is shown as the rules' word only. */
+export function ReviewPanel({ resultId, check, onSaved, cutoff = false }: { resultId: number; check: CaseCheck; onSaved: () => void; cutoff?: boolean }) {
   const choices = r.choices[check.role ?? ""] ?? [];
   const checkId = check.id ?? "";
   const [value, setValue] = useState("");
@@ -94,12 +103,18 @@ export function ReviewPanel({ resultId, check, onSaved }: { resultId: number; ch
   }
 
   const now = outcomeWord(check.role, check.outcome);
+  const heldOpen = cutoff && check.outcome !== "needs_judge"; // the rules decided, but a cut-off run keeps it for a person
   const judgeSaid = check.judge?.reason || (check.judge?.jev_p != null ? r.why.jev(check.judge.jev_p) : null);
   return (
     <div className="rv-panel">
       <div className="rv-check">
         <h3 className="h3">{r.roleWord[check.role ?? ""] ?? check.role} <code>{checkId}</code></h3>
-        {check.scorer && <p className="cap">{r.scorer} {check.scorer}</p>}
+        {(check.scorer || check.criterion) && (
+          <dl className="rv-facts">
+            {check.scorer && <><dt>{r.scorer}</dt><dd><code>{check.scorer}</code></dd></>}
+            {check.criterion && <><dt>{r.criterion}</dt><dd>{check.criterion}</dd></>}
+          </dl>
+        )}
       </div>
       {judgeSaid && (
         <div className="rv-said">
@@ -109,7 +124,12 @@ export function ReviewPanel({ resultId, check, onSaved }: { resultId: number; ch
       )}
       <div className="rv-now">
         <span className="rv-lab">{r.current}</span>
-        {now.state ? <Mark state={now.state} label={now.word} /> : <span className="strong">{now.word}</span>}
+        {heldOpen ? (
+          <>
+            <Mark state="review" label={r.undecidedCutoff} />
+            <span className="cap">{r.rulesSay(now.word)}</span>
+          </>
+        ) : now.state ? <Mark state={now.state} label={now.word} /> : <span className="strong">{now.word}</span>}
       </div>
       <FormField label={r.newVerdict}>
         <Segmented options={choices.map((c) => ({ value: c.value, label: c.label }))} value={value} onChange={setValue} />
