@@ -29,11 +29,15 @@ mac:
   # package_mac.mjs turns this on with --sign
   notarize: false
 dmg:
-  backgroundColor: "#ffffff"
+  # drawn by scripts/dmg_background.swift; background@2x.png next to it makes the
+  # Retina copy, and the window takes the image's size (600x400)
+  background: build/dmg/background.png
+  iconSize: 80
+  # icon centres sit on the ends of the orange line in the background
   contents:
-    - x: 130
-      y: 150
-    - x: 410
-      y: 150
+    - x: 170
+      y: 160
+    - x: 430
+      y: 160
       type: link
       path: /Applications
