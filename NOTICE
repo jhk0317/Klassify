@@ -1,0 +1,9 @@
+Klassify
+Copyright 2026 Jinho Kim, Hunsung An, Jungeun Park, Hwanseung Lee
+
+The code in this repository is licensed under the Apache License 2.0 (LICENSE).
+The scenario sets in engine/bench/seed/*/*_set.zip are licensed under CC BY 4.0 (LICENSE-DATA).
+
+Bundled fonts, under the SIL Open Font License 1.1 (texts in src/renderer/src/assets/fonts/):
+- Interlude 1.3.1 (Hangul and Latin subset)
+- D2Coding

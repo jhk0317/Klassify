@@ -1,0 +1,212 @@
+"""scripts/sync_engine.py packs each scenario set into a password zip and records it in ENGINE_SOURCE.json."""
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import tempfile
+import unittest
+import zipfile
+
+ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(ENGINE)
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _sync_module():
+    return _load("sync_engine", os.path.join(ROOT, "scripts", "sync_engine.py"))
+
+
+SETS = _load("klass_sets", os.path.join(ENGINE, "klass_app", "sets.py"))
+
+ZIP_REL = "bench/seed/v9.9/v9.9_set.zip"
+A_REL = "bench/seed/v9.9/v9.9_set/data/a.jsonl"
+P_REL = "bench/seed/v9.9/v9.9_set/prompts/p.json"
+
+
+def _sha(blob):
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _write(path, blob):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(blob)
+
+
+def _read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+@unittest.skipUnless(shutil.which("zip"), "the zip CLI is needed to pack sets")
+class PackSetsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.engine = os.path.join(self.tmp, "engine")
+        self.root = os.path.join(self.tmp, "root")
+        _write(os.path.join(self.engine, A_REL), b'{"a": 1}\n')
+        _write(os.path.join(self.engine, P_REL), b'{"p": "x"}\n')
+        _write(os.path.join(self.engine, "bench", "harness.py"), b"# harness\n")
+        _write(os.path.join(self.root, "LICENSE-DATA"), b"data license\n")
+        self.sync = _sync_module()
+
+    def pack(self, previous=None):
+        return self.sync.pack_sets(self.engine, self.root, previous or {})
+
+    def zip_path(self):
+        return os.path.join(self.engine, *ZIP_REL.split("/"))
+
+    def test_pack_creates_encrypted_zip_with_canary(self):
+        self.pack()
+        with zipfile.ZipFile(self.zip_path()) as zf:
+            self.assertTrue({"CANARY.txt", "LICENSE-DATA", "v9.9_set/data/a.jsonl", "v9.9_set/prompts/p.json"}
+                            <= set(zf.namelist()))
+            with self.assertRaises(RuntimeError):
+                zf.read("v9.9_set/data/a.jsonl")
+            pwd = SETS.SET_PASSWORD.encode("utf-8")
+            self.assertEqual(zf.read("v9.9_set/data/a.jsonl", pwd=pwd), b'{"a": 1}\n')
+            self.assertEqual(zf.comment.decode().strip(), SETS.CANARY)
+            self.assertEqual(zf.read("CANARY.txt", pwd=pwd).decode().strip(), SETS.CANARY)
+            self.assertEqual(zf.read("LICENSE-DATA", pwd=pwd), b"data license\n")
+
+    def test_packed_sets_records_hashes(self):
+        packed = self.pack()
+        self.assertEqual(list(packed), [ZIP_REL])
+        self.assertEqual(packed[ZIP_REL]["sha256"], _sha(_read(self.zip_path())))
+        self.assertEqual(packed[ZIP_REL]["members"], {A_REL: _sha(b'{"a": 1}\n'), P_REL: _sha(b'{"p": "x"}\n')})
+
+    def test_repack_unchanged_keeps_zip_bytes(self):
+        first = self.pack()
+        before = _read(self.zip_path())
+        second = self.pack(first)
+        self.assertEqual(second, first)
+        self.assertEqual(_read(self.zip_path()), before)
+
+    def test_repack_changed_set_makes_new_zip(self):
+        first = self.pack()
+        _write(os.path.join(self.engine, A_REL), b'{"a": 2}\n')
+        second = self.pack(first)
+        self.assertNotEqual(second[ZIP_REL]["members"][A_REL], first[ZIP_REL]["members"][A_REL])
+        self.assertNotEqual(second[ZIP_REL]["sha256"], first[ZIP_REL]["sha256"])
+
+    def test_changed_license_data_repacks_an_unchanged_set(self):
+        first = self.pack()
+        before = _read(self.zip_path())
+        _write(os.path.join(self.root, "LICENSE-DATA"), b"new data license\n")
+        second = self.pack(first)
+        self.assertEqual(second[ZIP_REL]["members"], first[ZIP_REL]["members"])
+        self.assertNotEqual(_read(self.zip_path()), before)
+        with zipfile.ZipFile(self.zip_path()) as zf:
+            self.assertEqual(zf.read("LICENSE-DATA", pwd=SETS.SET_PASSWORD.encode("utf-8")), b"new data license\n")
+        third = self.pack(second)
+        self.assertEqual(third, second)
+
+    def test_unpack_roundtrip(self):
+        packed = self.pack()
+        with open(os.path.join(self.engine, "ENGINE_SOURCE.json"), "w", encoding="utf-8") as f:
+            json.dump({"files": {}, "packed_sets": packed}, f)
+        shutil.rmtree(os.path.join(self.engine, "bench", "seed", "v9.9", "v9.9_set"))
+        SETS.unpack(self.engine)
+        self.assertEqual(_read(os.path.join(self.engine, A_REL)), b'{"a": 1}\n')
+        self.assertEqual(_read(os.path.join(self.engine, P_REL)), b'{"p": "x"}\n')
+
+    def test_missing_license_data_stops(self):
+        os.remove(os.path.join(self.root, "LICENSE-DATA"))
+        with self.assertRaises(SystemExit):
+            self.pack()
+
+    def _write_manifest(self, version=None):
+        files = {"bench/harness.py": _sha(b"# harness\n"), A_REL: _sha(b'{"a": 1}\n'), P_REL: _sha(b'{"p": "x"}\n')}
+        manifest = {"source_commit": "abc", "files": files,
+                    "engine_version": version or self.sync.engine_version(files)}
+        path = os.path.join(self.engine, "ENGINE_SOURCE.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=1)
+            f.write("\n")
+        return path, manifest
+
+    def test_pack_only_rewrites_manifest(self):
+        path, old = self._write_manifest()
+        m = self.sync.pack_only(self.engine, self.root)
+        self.assertEqual(json.loads(_read(path).decode()), m)
+        self.assertFalse([p for p in m["files"] if "_set/" in p])
+        self.assertEqual(m["files"][ZIP_REL], _sha(_read(self.zip_path())))
+        self.assertEqual(m["files"]["bench/harness.py"], old["files"]["bench/harness.py"])
+        self.assertIn(ZIP_REL, m["packed_sets"])
+        self.assertEqual(m["engine_version"], old["engine_version"])
+        self.assertEqual(m["source_commit"], "abc")
+
+    def test_pack_only_refuses_engine_version_change(self):
+        path, _ = self._write_manifest("engine-000000000000")
+        before = _read(path)
+        with self.assertRaises(SystemExit):
+            self.sync.pack_only(self.engine, self.root)
+        self.assertEqual(_read(path), before)
+
+
+@unittest.skipUnless(shutil.which("zip"), "the zip CLI is needed to pack sets")
+class SyncKeepsZipsTest(unittest.TestCase):
+    def test_sync_keeps_unchanged_zips(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        source = os.path.join(tmp, "dashboard")
+        set_dir = os.path.join(source, "bench", "seed", "v9.9", "v9.9_set")
+        _write(os.path.join(source, "bench", "harness.py"), b"# harness\n")
+        _write(os.path.join(set_dir, "data", "a.jsonl"), b'{"a": 1}\n')
+        _write(os.path.join(set_dir, "prompts", "p.json"), b'{"p": "x"}\n')
+        _write(os.path.join(source, "bench", "providers.json"), b"[]\n")
+        root = os.path.join(tmp, "root")
+        engine = os.path.join(root, "engine")
+        _write(os.path.join(root, "LICENSE-DATA"), b"data license\n")
+        mod = _sync_module()
+        mod.ROOT, mod.ENGINE, mod.DEST = root, engine, os.path.join(engine, "bench")
+        zpath = os.path.join(engine, *ZIP_REL.split("/"))
+        manifest_path = os.path.join(engine, "ENGINE_SOURCE.json")
+
+        mod.sync(source)
+        first = _read(zpath)
+        mod.sync(source)
+        self.assertEqual(_read(zpath), first)
+        self.assertEqual(_sha(_read(zpath)), _sha(first))
+
+        _write(os.path.join(set_dir, "data", "a.jsonl"), b'{"a": 2}\n')
+        mod.sync(source)
+        self.assertNotEqual(_sha(_read(zpath)), _sha(first))
+
+        with open(manifest_path, encoding="utf-8") as f:
+            m = json.load(f)
+        self.assertFalse([p for p in m["files"] if "_set/" in p])
+        self.assertEqual(m["files"][ZIP_REL], _sha(_read(zpath)))
+        self.assertEqual(m["packed_sets"][ZIP_REL]["sha256"], _sha(_read(zpath)))
+
+    def test_failed_sync_leaves_the_old_zips(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        source = os.path.join(tmp, "dashboard")
+        _write(os.path.join(source, "bench", "harness.py"), b"# harness\n")
+        _write(os.path.join(source, "bench", "seed", "v9.9", "v9.9_set", "data", "a.jsonl"), b'{"a": 1}\n')
+        _write(os.path.join(source, "bench", "providers.json"), b"[]\n")
+        root = os.path.join(tmp, "root")
+        engine = os.path.join(root, "engine")
+        _write(os.path.join(root, "LICENSE-DATA"), b"data license\n")
+        mod = _sync_module()
+        mod.ROOT, mod.ENGINE, mod.DEST = root, engine, os.path.join(engine, "bench")
+        zpath = os.path.join(engine, *ZIP_REL.split("/"))
+        mod.sync(source)
+        before = _read(zpath)
+        _write(os.path.join(source, "bench", "tests", "test_broken.py"), b"def (:\n")  # ast.parse fails mid-walk
+        with self.assertRaises(SyntaxError):
+            mod.sync(source)
+        self.assertEqual(_read(zpath), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

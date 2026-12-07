@@ -1,0 +1,14 @@
+node_modules/
+out/
+dist/
+engine/data/
+__pycache__/
+*.pyc
+.superpowers/
+test-results/
+playwright-report/
+.DS_Store
+*.tsbuildinfo
+engine/bench/seed/*/*_set/
+/CANARY.txt
+/v*_set/

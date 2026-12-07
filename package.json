@@ -1,0 +1,46 @@
+{
+  "name": "klassify",
+  "productName": "Klassify",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jhk0317/Klassify.git"
+  },
+  "description": "Klassify: run the fixed KLASS evaluation on your own models",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run",
+    "fonts": "node scripts/fetch_fonts.mjs",
+    "engine:sync": "python3 scripts/sync_engine.py --from ../KLASS/dashboard",
+    "engine:seed": "cd engine && python3 -m klass_app.seed data/bench-4.3.1.db",
+    "engine:test": "cd engine && KLASS_TEST_SEED=$PWD/data/bench-4.3.1.db python3 -m unittest discover -s tests -t .",
+    "bench:test": "cd engine && BENCH_QUICK=1 python3 run_bench_tests.py",
+    "e2e": "electron-vite build && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.13",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.5.0",
+    "electron-vite": "^6.0.0",
+    "jsdom": "^29.1.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}

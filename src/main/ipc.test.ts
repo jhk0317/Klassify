@@ -1,0 +1,92 @@
+// @vitest-environment node
+import { ALLOWED_PATHS, createHandlers } from "./ipc";
+
+function deps() {
+  const calls: Array<[string, string, unknown]> = [];
+  const stored = new Map<string, string>();
+  return {
+    calls,
+    stored,
+    d: {
+      engine: async (method: string, path: string, body?: unknown) => {
+        calls.push([method, path, body]);
+        if (path === "/v1/endpoints") return { status: 201, json: { id: "ep_12345678", model: "m" } };
+        if (path === "/v1/probes") return { status: 201, json: { id: "pr_12345678", status: "running" } };
+        return { status: 200, json: {} };
+      },
+      secrets: {
+        set: (n: string, v: string | null) => (v ? stored.set(n, v) : stored.delete(n)),
+        has: (n: string) => stored.has(n),
+        get: (n: string) => stored.get(n),
+      },
+      dockerStatus: async () => ({ available: false }),
+      dataDir: "/tmp/data",
+      openPath: async () => "",
+      openExternal: async () => undefined,
+    },
+  };
+}
+
+describe("ipc handlers", () => {
+  it("engine:request rejects paths outside the allowlist", async () => {
+    const { d, calls } = deps();
+    const h = createHandlers(d);
+    await expect(h.engineRequest("PUT", "/v1/secrets/openrouter", { value: "x" })).rejects.toThrow("forbidden_path");
+    expect(calls).toHaveLength(0);
+    await expect(h.engineRequest("GET", "/v1/health")).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("engine:request allows batch control and result paths, still not secrets", async () => {
+    const { d, calls } = deps();
+    const h = createHandlers(d);
+    await h.engineRequest("POST", "/v1/batches/b1/pause");
+    await h.engineRequest("GET", "/v1/results/12?experiment=e");
+    await h.engineRequest("GET", "/v1/sets/current");
+    expect(calls.map((c) => c[1])).toEqual(["/v1/batches/b1/pause", "/v1/results/12?experiment=e", "/v1/sets/current"]);
+    await expect(h.engineRequest("PUT", "/v1/secrets/openrouter", { value: "x" })).rejects.toThrow("forbidden_path");
+  });
+
+  it("engine:request never reaches the workers route, which only main calls", async () => {
+    const { d, calls } = deps();
+    const h = createHandlers(d);
+    for (const path of ["/v1/workers/start", "/v1/workers", "/v1/workers/start?x=1"]) {
+      await expect(h.engineRequest("POST", path, {})).rejects.toThrow("forbidden_path");
+    }
+    expect(ALLOWED_PATHS.some((p) => "/v1/workers/start".startsWith(p))).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("secrets:set rejects endpoint keys and unknown names from the renderer", async () => {
+    const { d, stored } = deps();
+    const h = createHandlers(d);
+    await expect(h.secretsSet("endpoint:ep_12345678", "x")).rejects.toThrow("forbidden_secret");
+    await expect(h.secretsSet("aws", "x")).rejects.toThrow("forbidden_secret");
+    await h.secretsSet("openrouter", "sk-or-1");
+    expect(stored.get("openrouter")).toBe("sk-or-1");
+  });
+
+  it("secrets:status returns booleans only", async () => {
+    const { d } = deps();
+    const h = createHandlers(d);
+    await h.secretsSet("lambda", "secret_1");
+    expect(await h.secretsStatus()).toEqual({ openrouter: false, lambda: true, huggingface: false });
+  });
+
+  it("endpoints:connect stores the key under the endpoint, pushes it, then starts a probe", async () => {
+    const { d, calls, stored } = deps();
+    const h = createHandlers(d);
+    const out = await h.endpointsConnect({ label: "", call_method: "openai_compatible", base_url: "http://x/v1", model: "m", key: "k-1" });
+    expect(stored.get("endpoint:ep_12345678")).toBe("k-1");
+    expect(calls.map((c) => `${c[0]} ${c[1]}`)).toEqual(["POST /v1/endpoints", "PUT /v1/secrets/endpoint:ep_12345678", "POST /v1/probes"]);
+    expect(out).toEqual({ endpoint: { id: "ep_12345678", model: "m" }, probe: { id: "pr_12345678", status: "running" } });
+  });
+
+  it("openDockerGuide opens only the fixed Docker URL", async () => {
+    const { d } = deps();
+    const openExternal = vi.fn(async () => undefined);
+    const h = createHandlers({ ...d, openExternal });
+    await h.openDockerGuide();
+    expect(openExternal).toHaveBeenCalledTimes(1);
+    expect(openExternal).toHaveBeenCalledWith("https://docs.docker.com/get-started/get-docker/");
+  });
+});

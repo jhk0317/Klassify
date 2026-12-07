@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.web.json",
+  "compilerOptions": {
+    "composite": false,
+    "types": [
+      "vite/client",
+      "vitest/globals",
+      "@testing-library/jest-dom",
+      "node"
+    ]
+  },
+  "include": [
+    "src/renderer/src/**/*.test.ts",
+    "src/renderer/src/**/*.test.tsx",
+    "src/renderer/src/test-setup.ts",
+    "src/renderer/src/**/*.d.ts",
+    "src/renderer/src/test-utils.ts",
+    "src/preload/bridge.d.ts"
+  ],
+  "exclude": []
+}

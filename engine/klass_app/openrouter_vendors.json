@@ -1,0 +1,296 @@
+[
+ {
+  "id": "openai",
+  "label": "OpenAI",
+  "via": "openrouter",
+  "adapter": "openai_responses",
+  "base_url": "https://api.openai.com/v1",
+  "key_env": [
+   "OPENAI_API_KEY"
+  ],
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens"
+  ],
+  "default_sampling_models": [
+   "gpt-5*",
+   "gpt-6*",
+   "o1*",
+   "o3*",
+   "o4*"
+  ],
+  "model_suggestions": [],
+  "openrouter": {
+   "prefix": "openai",
+   "upstream": [
+    "openai"
+   ],
+   "ignore": [
+    "openai/flex",
+    "openai/fast",
+    "openai/ultrafast"
+   ]
+  }
+ },
+ {
+  "id": "anthropic",
+  "label": "Anthropic",
+  "via": "openrouter",
+  "adapter": "anthropic_messages",
+  "base_url": "https://api.anthropic.com/v1",
+  "key_env": [
+   "ANTHROPIC_API_KEY"
+  ],
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens"
+  ],
+  "default_sampling_models": [
+   "claude-opus-4-7*",
+   "claude-opus-4-8*",
+   "claude-opus-5*",
+   "claude-sonnet-5*",
+   "claude-haiku-5*",
+   "claude-fable-*",
+   "claude-mythos-*",
+   "claude-opus-4.7*",
+   "claude-opus-4.8*"
+  ],
+  "model_suggestions": [
+   "claude-opus-5.5",
+   "claude-sonnet-5.5",
+   "claude-haiku-5.5",
+   "claude-fable-5.1",
+   "claude-haiku-4.5"
+  ],
+  "openrouter": {
+   "prefix": "anthropic",
+   "upstream": [
+    "anthropic"
+   ],
+   "ignore": [
+    "anthropic/fast"
+   ],
+   "dotted_versions": true,
+   "max_tokens": 4096
+  }
+ },
+ {
+  "id": "google",
+  "label": "Google (Gemini)",
+  "via": "openrouter",
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens",
+   "seed"
+  ],
+  "model_suggestions": [
+   "gemini-4-argon",
+   "gemini-3.8-flash"
+  ],
+  "openrouter": {
+   "prefix": "google",
+   "upstream": [
+    "google-vertex",
+    "google-ai-studio"
+   ],
+   "ignore": [
+    "google-ai-studio/flex",
+    "google-ai-studio/priority",
+    "google-vertex/global/priority"
+   ]
+  }
+ },
+ {
+  "id": "x-ai",
+  "label": "xAI (Grok)",
+  "via": "openrouter",
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens",
+   "seed"
+  ],
+  "model_suggestions": [
+   "grok-4.7"
+  ],
+  "openrouter": {
+   "prefix": "x-ai",
+   "upstream": [
+    "xai"
+   ],
+   "ignore": [
+    "xai/priority",
+    "xai/zdr/priority"
+   ]
+  }
+ },
+ {
+  "id": "qwen",
+  "label": "Qwen",
+  "via": "openrouter",
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens",
+   "seed"
+  ],
+  "model_suggestions": [],
+  "openrouter": {
+   "prefix": "qwen",
+   "upstream": [
+    "alibaba"
+   ]
+  }
+ },
+ {
+  "id": "moonshotai",
+  "label": "Moonshot (Kimi)",
+  "via": "openrouter",
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens",
+   "seed"
+  ],
+  "model_suggestions": [
+   "kimi-k3"
+  ],
+  "openrouter": {
+   "prefix": "moonshotai",
+   "upstream": [
+    "moonshotai"
+   ]
+  }
+ },
+ {
+  "id": "mistralai",
+  "label": "Mistral",
+  "via": "openrouter",
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens",
+   "seed"
+  ],
+  "model_suggestions": [
+   "mistral-large-4-0"
+  ],
+  "openrouter": {
+   "prefix": "mistralai",
+   "upstream": [
+    "mistral"
+   ]
+  }
+ },
+ {
+  "id": "meta",
+  "label": "Meta (Muse)",
+  "via": "openrouter",
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens",
+   "seed"
+  ],
+  "model_suggestions": [],
+  "openrouter": {
+   "prefix": "meta",
+   "upstream": [
+    "meta"
+   ]
+  }
+ },
+ {
+  "id": "minimax",
+  "label": "MiniMax",
+  "via": "openrouter",
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens",
+   "seed"
+  ],
+  "model_suggestions": [],
+  "openrouter": {
+   "prefix": "minimax",
+   "upstream": [
+    "minimax"
+   ]
+  }
+ },
+ {
+  "id": "zai",
+  "label": "Z.AI (GLM)",
+  "via": "openrouter",
+  "adapter": "openai_chat",
+  "base_url": "https://api.z.ai/api/paas/v4",
+  "key_env": [
+   "ZAI_API_KEY"
+  ],
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens"
+  ],
+  "model_suggestions": [
+   "glm-5",
+   "glm-5.3",
+   "glm-5.3-flash"
+  ],
+  "openrouter": {
+   "prefix": "z-ai",
+   "upstream": [
+    "z-ai"
+   ],
+   "plain_tool_schemas": false,
+   "replay_reasoning": false
+  }
+ },
+ {
+  "id": "upstage",
+  "label": "Upstage",
+  "via": "openrouter",
+  "adapter": "openai_chat",
+  "base_url": "https://api.upstage.ai/v1",
+  "key_env": [
+   "UPSTAGE_API_KEY"
+  ],
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens"
+  ],
+  "model_suggestions": [
+   "solar-pro4"
+  ],
+  "openrouter": {
+   "prefix": "upstage",
+   "upstream": [
+    "upstage"
+   ],
+   "plain_tool_schemas": false,
+   "replay_reasoning": false
+  }
+ },
+ {
+  "id": "openrouter",
+  "label": "Other OpenRouter Model",
+  "adapter": "openrouter_chat",
+  "base_url": "https://openrouter.ai/api/v1",
+  "key_env": [
+   "OPENROUTER_KEY",
+   "OPENROUTER_API_KEY"
+  ],
+  "supported_params": [
+   "temperature",
+   "top_p",
+   "max_tokens",
+   "seed"
+  ],
+  "model_suggestions": []
+ }
+]

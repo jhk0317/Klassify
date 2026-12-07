@@ -1,0 +1,48 @@
+/* Design tokens, direction A: black, white, grey, one orange signal. Light by default, dark by the OS setting. */
+:root {
+  --bg: #FFFFFF;
+  --fill: #F6F6F6;
+  --fill2: #EDEDED;
+  --line: #E0E0E0;
+  --ink: #000000;
+  --ink2: #474747;
+  --ink3: #6B6B6B;
+  --inv: #FFFFFF;
+  --br: #000000;
+  --held: #C6C6C6;
+  --fail: #858585;
+  --wait: #EDEDED;
+  --sig: #EE5A00;      /* fills and borders of things a person must act on */
+  --sigt: #BA4A00;     /* the same signal as text */
+  --badge: #BA4A00;
+  --onbadge: #FFFFFF;
+  --sigbg: #FFF0E6;
+  --font-text: "Interlude", system-ui, sans-serif;
+  --font-code: "D2Coding", ui-monospace, monospace;
+  --r-pill: 999px;
+  --r-panel: 24px;
+  --r-box: 16px;
+  --r-input: 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000;
+    --fill: #171717;
+    --fill2: #262626;
+    --line: #3A3A3A;
+    --ink: #FFFFFF;
+    --ink2: #C6C6C6;
+    --ink3: #858585;
+    --inv: #000000;
+    --br: #FFFFFF;
+    --held: #3A3A3A;
+    --fail: #858585;
+    --wait: #171717;
+    --sig: #FF7A2E;
+    --sigt: #FF7A2E;
+    --badge: #FF7A2E;
+    --onbadge: #000000;
+    --sigbg: #2B1709;
+  }
+}
