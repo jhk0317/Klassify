@@ -5,6 +5,8 @@ directories:
   output: dist
   buildResources: build
 asar: true
+# no auto-updater: no app-update.yml in the bundle, no latest-mac.yml in dist
+publish: null
 files:
   - out/**
   - package.json
@@ -27,7 +29,7 @@ mac:
   # package_mac.mjs turns this on with --sign
   notarize: false
 dmg:
-  background: null
+  backgroundColor: "#ffffff"
   contents:
     - x: 130
       y: 150

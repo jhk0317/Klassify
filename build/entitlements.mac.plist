@@ -5,8 +5,5 @@
   <!-- V8 compiles JavaScript to machine code at run time: the hardened runtime blocks that without this (Electron docs). -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
-  <!-- V8 and the bundled Python (libffi closures behind ctypes) map writable memory they later execute. -->
-  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-  <true/>
 </dict>
 </plist>

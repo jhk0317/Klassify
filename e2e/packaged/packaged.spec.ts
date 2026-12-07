@@ -65,8 +65,11 @@ test("the packaged app starts its own Python and opens the set", async () => {
 test("a second launch keeps the data folder", async () => {
   const dataDir = join(mkdtempSync(join(tmpdir(), "klass-pk-")), "data");
   let app = await launch(dataDir);
-  await untilReady(await app.firstWindow());
-  await app.close();
+  try {
+    await untilReady(await app.firstWindow());
+  } finally {
+    await app.close();
+  }
   const ino = statSync(join(dataDir, "bench.db")).ino;
   app = await launch(dataDir);
   try {
