@@ -2,7 +2,7 @@
 from bench import judge
 from bench.scorecard import summarize
 
-from . import picked, probe, runview, seed
+from . import picked, probe, review, runview, seed
 
 
 def _arm_types(store):
@@ -66,6 +66,7 @@ def build(ctx, experiment):
                          "unofficial": bool((run["flags"] or {}).get("sandbox_unavailable")),
                          "human_checks": _human_checks(run["review"])})
     summary = summarize(arms, total)["models"]
+    judging = review.judging(ctx, experiment)  # REVIEW results the judge still settles: in review_left, not in the queue
     models = []
     for m in experiment["models"]:
         runs = list(chosen[m["id"]].values())
@@ -77,7 +78,7 @@ def build(ctx, experiment):
         errors = [r for r in runs if _verdict(r) == "ERROR"]
         refused = sum(1 for r in errors if not picked.retryable(r))
         used = sorted({r["batch_id"] for r in runs}, key=lambda b: (created.get(b), b))
-        models.append({"endpoint_id": m["id"], "label": m["label"], **stats, "probe": _probe(m),
+        models.append({"endpoint_id": m["id"], "label": m["label"], **stats, "judging": judging.get(m["id"], 0), "probe": _probe(m),
                        "accepted_with_failure": m["accepted_with_failure"],
                        "batches": [{"batch_id": b, "created_at": created.get(b)} for b in used],
                        "retry": {"errors": len(errors) - refused, "rejected": refused, "rest": stats["not_run"]}})

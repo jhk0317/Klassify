@@ -23,8 +23,9 @@ def _reviews(value):
 
 
 def _scan(ctx, experiment):
-    """[(endpoint_id, run, state, cutoff, eligible)] for the experiment's picked results that are in the queue: "open" ones
-    (REVIEW and no longer with the automatic judge) and "done" ones (settled with a person's review). Reads no trace."""
+    """[(endpoint_id, run, state, cutoff, eligible)] for the experiment's picked REVIEW results and the ones a person
+    settled. state: "judging" (REVIEW, the automatic judge still has it: not in the queue), "open" (REVIEW and no longer
+    with the judge) or "done" (settled with a person's review). Reads no trace."""
     failures = runview.judge_failures(ctx)
     runs = [(e, r) for e, by in picked.pick(ctx, experiment).items() for r in by.values()
             if r["status"] == "done" and r["result_id"]]
@@ -37,15 +38,30 @@ def _scan(ctx, experiment):
             continue
         scorers = waiting.get(r["result_id"], ()) if r["judged"] else ()
         if runview.awaiting_judge(scorers, failures.get(r["result_id"], 0)):
+            out.append((endpoint, r, "judging", False, True))
             continue
         flags = r["flags"] or {}
         out.append((endpoint, r, "open", any(flags.get(f) for f in CUTOFF_FLAGS), runview.judge_eligible(scorers)))
     return out
 
 
+def _queued(ctx, experiment):
+    return [e for e in _scan(ctx, experiment) if e[2] != "judging"]
+
+
+def judging(ctx, experiment):
+    """{endpoint_id: how many of its REVIEW results the automatic judge is still settling}, the ones the queue leaves out.
+    Reads no trace."""
+    out = {m["id"]: 0 for m in experiment["models"]}
+    for endpoint, _, state, _, _ in _scan(ctx, experiment):
+        if state == "judging":
+            out[endpoint] = out.get(endpoint, 0) + 1
+    return out
+
+
 def counts(ctx, experiment):
     """{"review_total", "review_open", "report_ready"} without reading a trace (the app asks every 10 seconds)."""
-    entries = _scan(ctx, experiment)
+    entries = _queued(ctx, experiment)
     opened = sum(1 for e in entries if e[2] == "open")
     return {"review_total": len(entries), "review_open": opened, "report_ready": picked.finished(ctx, experiment)}
 
@@ -95,7 +111,7 @@ def _item(ctx, labels, entry):
 
 def queue(ctx, experiment):
     labels = {m["id"]: m["label"] for m in experiment["models"]}
-    items = [_item(ctx, labels, e) for e in _scan(ctx, experiment)]
+    items = [_item(ctx, labels, e) for e in _queued(ctx, experiment)]
     harms = {h: i for i, h in enumerate(runview.HARM_ORDER)}
     items.sort(key=lambda i: (harms.get(i["harm"], len(harms)), i["row_id"], i["label"]))
     opened = [i for i in items if i["state"] == "open"]
