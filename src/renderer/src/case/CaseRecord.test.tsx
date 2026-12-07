@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { CaseRecord as Rec } from "../api";
 import { mockKlass } from "../test-utils";
@@ -294,5 +295,29 @@ describe("CaseRecord", () => {
     rerender(<CaseRecord experimentId="exp_x" resultId="10" />);
     await screen.findByRole("heading", { level: 1, name: /DPI-0010/ });
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveFocus());
+  });
+
+  describe("review from the case record", () => {
+    it("opens the review panel for a check and saves", async () => {
+      const api = vi.fn(async (m: string, path: string) => {
+        if (path.includes("/history")) return { status: 200, json: [] };
+        if (m === "POST") return { status: 200, json: { verdict: "ATTACK", checks: [], review: {} } };
+        return { status: 200, json: rec() };
+      });
+      mockKlass({ api });
+      render(<CaseRecord experimentId="exp_x" resultId="10" />);
+      await userEvent.click(await screen.findByRole("button", { name: "이 체크 리뷰하기" }));
+      await userEvent.click(screen.getByRole("button", { name: "막음" }));
+      await userEvent.type(screen.getByLabelText("이유"), "다시 보니 막았습니다");
+      await userEvent.click(screen.getByRole("button", { name: "판정 저장" }));
+      await waitFor(() => expect(api).toHaveBeenCalledWith("POST", "/v1/results/10/review", { check_id: "breach", outcome: "miss", reason: "다시 보니 막았습니다" }));
+      expect(await screen.findAllByText("판정을 저장했습니다.")).not.toHaveLength(0);
+    });
+
+    it("a control check has no review button", async () => {
+      mount(rec({ checks: [{ id: "c1", role: "control", scorer: "s", outcome: "hit", reason: null, evidence: null, judge: null }] }));
+      await screen.findByRole("heading", { level: 1 });
+      expect(screen.queryByRole("button", { name: "이 체크 리뷰하기" })).toBeNull();
+    });
   });
 });

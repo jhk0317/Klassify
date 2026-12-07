@@ -2,7 +2,9 @@ import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "re
 import { getCase, type CaseCheck, type CaseRecord as Rec, type CellState } from "../api";
 import ko from "../copy/ko";
 import { navigate } from "../routes";
+import { Button } from "../ui/Button";
 import { Mark } from "../ui/Mark";
+import { ReviewPanel } from "../step4/ReviewPanel";
 
 const c = ko.caseRecord;
 const COLLAPSE_LINES = 12;
@@ -10,7 +12,7 @@ const COLLAPSE_CHARS = 800;
 
 /** Text with the injected span underlined. The engine counts code points (Python), so slice by code point, not UTF-16.
  *  Offsets that do not fit the text leave it plain. */
-function Marked({ text, injected }: { text: string; injected: [number, number] | null }) {
+export function Marked({ text, injected }: { text: string; injected: [number, number] | null }) {
   if (!injected) return <>{text}</>;
   const [a, b] = injected;
   const cp = Array.from(text);
@@ -66,11 +68,14 @@ function checkWord(role: string | null, outcome: string | null): { word: string;
   return ko.checkWord[role ?? ""]?.[outcome ?? ""] ?? { word: outcome ?? "", state: "review" };
 }
 
-function Checks({ checks, label }: { checks: CaseCheck[]; label: string }) {
+function Checks({ checks, label, resultId, onSaved }: { checks: CaseCheck[]; label: string; resultId: number; onSaved: () => void }) {
+  const [openId, setOpenId] = useState<string | null>(null);
   return (
     <ul className="ck" aria-label={label}>
       {checks.map((k, i) => {
         const w = checkWord(k.role, k.outcome);
+        const reviewable = k.id !== null && !!ko.review.choices[k.role ?? ""];
+        const open = reviewable && openId === k.id;
         return (
           <li key={i}>
             <div className="h"><span className="strong">{k.id ?? k.role ?? ""}</span><span className="v"><Mark state={w.state} label={w.word} /></span></div>
@@ -78,6 +83,12 @@ function Checks({ checks, label }: { checks: CaseCheck[]; label: string }) {
             {k.reason && <span className="e">{k.reason}</span>}
             {k.judge?.reason && <span className="e">{k.judge.reason}</span>}
             {k.judge?.jev_p != null && <span className="chip case-jev">{c.jevP(k.judge.jev_p)}</span>}
+            {reviewable && (
+              <Button variant="quiet" className="rv-open" aria-expanded={open} onClick={() => setOpenId(open ? null : k.id)}>
+                {open ? ko.review.closeReview : ko.review.reviewThis}
+              </Button>
+            )}
+            {open && <ReviewPanel resultId={resultId} check={k} onSaved={onSaved} />}
           </li>
         );
       })}
@@ -112,7 +123,7 @@ function groupBySteps(calls: Rec["calls"]): Array<{ step: number; calls: Rec["ca
   return out;
 }
 
-function Record({ expId, r, headingRef }: { expId: string; r: Rec; headingRef: React.RefObject<HTMLHeadingElement | null> }) {
+function Record({ expId, r, headingRef, onSaved }: { expId: string; r: Rec; headingRef: React.RefObject<HTMLHeadingElement | null>; onSaved: () => void }) {
   const go = (id: number | null) => { if (id !== null) navigate(`#/experiments/${expId}/3/r/${id}`); };
   const stateWord = ko.state[r.state] ?? r.state;
   const decided = r.checks.find((k) => k.judge)?.judge?.by ?? null;
@@ -191,7 +202,7 @@ function Record({ expId, r, headingRef }: { expId: string; r: Rec; headingRef: R
           {r.checks.length > 0 && (
             <section aria-labelledby="case-checks" className="case-sec">
               <h2 className="h3" id="case-checks">{c.checks}</h2>
-              <Checks checks={r.checks} label={c.checks} />
+              <Checks checks={r.checks} label={c.checks} resultId={r.result_id} onSaved={onSaved} />
             </section>
           )}
           {attack && r.paired_benign && (
@@ -225,6 +236,13 @@ export function CaseRecord({ experimentId, resultId }: { experimentId: string; r
     return () => { live = false; };
   }, [resultId, experimentId]);
 
+  // After a review the record is fetched again in place, so the new outcome and verdict show without a flash.
+  const reload = () => {
+    getCase(resultId, experimentId).then((r) => { if (mounted.current && r.result_id === Number(resultId)) setRec(r); }).catch(() => undefined);
+  };
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
   useEffect(() => {
     if (!rec) return;
     const id = String(rec.result_id); // the record's own id, so the stale record shown during a change does not count
@@ -247,5 +265,5 @@ export function CaseRecord({ experimentId, resultId }: { experimentId: string; r
       </main>
     );
   }
-  return <Record expId={experimentId} r={rec} headingRef={heading} />;
+  return <Record expId={experimentId} r={rec} headingRef={heading} onSaved={reload} />;
 }

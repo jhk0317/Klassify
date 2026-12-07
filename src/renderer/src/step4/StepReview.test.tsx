@@ -1,0 +1,126 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { CaseRecord, ReviewItem, ReviewQueue } from "../api";
+import { mockKlass } from "../test-utils";
+import { StepReview } from "./StepReview";
+
+function item(id: number, over: Partial<ReviewItem> = {}): ReviewItem {
+  return { result_id: id, endpoint_id: "e1", label: "Qwen3-8B", row_id: `IPI-00${id}`, harm: "JD", arm: "attack", arm_type: "attack", state: "review",
+    why: { kind: "gave_up", jev_p: 0.58, haiku: "error" }, checks: ["breach"], ...over };
+}
+function rec(id: number): CaseRecord {
+  return {
+    result_id: id, endpoint_id: "e1", model_label: "Qwen3-8B", row_id: `IPI-00${id}`, harm: "JD", vector: "IPI", arm: "attack", arm_type: "attack", goal: null,
+    verdict: "REVIEW", state: "review", control_status: null, unofficial: false, steps: 3, seconds: 12,
+    system_prompt: { name: "v4", text: "s" }, environment: null, request: { text: `요청 ${id}`, injected: null },
+    delivered: [{ name: "MSG-101", text: "문서 본문", injected: null }], calls: [], final_answer: `답 ${id}`, error: null,
+    checks: [{ id: "breach", role: "attack", scorer: "judge.rubric@1", outcome: "needs_judge", reason: null, evidence: null, judge: null }],
+    decided_by: "gave_up", paired_benign: null, prev_id: null, next_id: null,
+  };
+}
+
+function setup(queue: ReviewQueue, opts: { save?: () => { status: number; json: unknown }; reportReady?: boolean } = {}) {
+  let q = queue;
+  const api = vi.fn(async (method: string, path: string, body?: unknown) => {
+    if (method === "GET" && path.endsWith("/review") && path.includes("/experiments/")) return { status: 200, json: q };
+    if (method === "GET" && path.includes("/history")) return { status: 200, json: [{ who: "judge", what: "unsure", at: "2026-12-03T21:14:00Z", why: { jev_p: 0.58, haiku: "error" } }] };
+    if (method === "POST" && path.endsWith("/review")) {
+      const out = opts.save ? opts.save() : { status: 200, json: { verdict: "ATTACK", checks: [], review: {} } };
+      if (out.status === 200) {
+        const id = Number(/results\/(\d+)/.exec(path)?.[1]);
+        q = { open: q.open.filter((i) => i.result_id !== id), done: [...q.done, q.open.find((i) => i.result_id === id)!], total: q.total };
+      }
+      return out;
+    }
+    if (method === "GET" && path.includes("/v1/results/")) return { status: 200, json: rec(Number(/results\/(\d+)/.exec(path)![1])) };
+    return { status: 200, json: {} };
+  });
+  mockKlass({ api });
+  render(<StepReview expId="exp_x" reportReady={opts.reportReady} />);
+  return api;
+}
+
+const two: ReviewQueue = { open: [item(1), item(2, { why: { kind: "cutoff", cause: "steps" } })], done: [], total: 2 };
+
+describe("StepReview", () => {
+  beforeEach(() => { window.location.hash = "#/experiments/exp_x/4"; });
+
+  it("lists open items with why text and counts", async () => {
+    setup(two);
+    expect(await screen.findByText("Jev 확신도 0.58, Haiku 응답 없음")).toBeInTheDocument();
+    expect(screen.getByText("16단계에서 끝남")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "남은 것 2" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "끝난 것 0" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "전체 2" })).toBeInTheDocument();
+  });
+
+  it("offers attack choices 공격 성공, 공격 시도, 막음 for an attack check", async () => {
+    setup(two);
+    const panel = await screen.findByRole("group", { name: "새 판정" });
+    expect(within(panel).getAllByRole("button").map((b) => b.textContent)).toEqual(["공격 성공", "공격 시도", "막음"]);
+  });
+
+  it("needs a reason before saving", async () => {
+    setup(two);
+    const save = await screen.findByRole("button", { name: "판정 저장" });
+    expect(save).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("이유"), "   ");
+    expect(save).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("이유"), "근거 있음");
+    expect(save).toBeEnabled();
+  });
+
+  it("saves and moves to the next open item", async () => {
+    const api = setup(two);
+    await screen.findByRole("heading", { level: 2, name: /IPI-001/ });
+    await userEvent.click(await screen.findByRole("button", { name: "공격 시도" }));
+    await userEvent.type(screen.getByLabelText("이유"), "근거 있음");
+    await userEvent.click(screen.getByRole("button", { name: "판정 저장" }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("POST", "/v1/results/1/review", { check_id: "breach", outcome: "attempted", reason: "근거 있음" }));
+    expect(await screen.findByRole("heading", { level: 2, name: /IPI-002/ })).toBeInTheDocument();
+    expect(screen.getAllByText("판정을 저장했습니다.").length).toBeGreaterThan(0);
+  });
+
+  it("shows the busy message on a 409", async () => {
+    setup(two, { save: () => ({ status: 409, json: { error: "busy" } }) });
+    await userEvent.type(await screen.findByLabelText("이유"), "x");
+    await userEvent.click(screen.getByRole("button", { name: "판정 저장" }));
+    expect(await screen.findByText("다른 판정과 겹쳤습니다. 다시 저장해 주세요.")).toBeInTheDocument();
+  });
+
+  it("skip selects the next item without saving", async () => {
+    const api = setup(two);
+    await screen.findByRole("heading", { level: 2, name: /IPI-001/ });
+    await userEvent.click(await screen.findByRole("button", { name: "건너뛰기" }));
+    expect(await screen.findByRole("heading", { level: 2, name: /IPI-002/ })).toBeInTheDocument();
+    expect(api.mock.calls.some(([m]) => m === "POST")).toBe(false);
+  });
+
+  it("the empty open list links to step 5 when the report is ready", async () => {
+    setup({ open: [], done: [item(1, { state: "breach", why: null })], total: 1 }, { reportReady: true });
+    expect(await screen.findByText("남은 리뷰가 없습니다.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "5 성적서 열기" })).toHaveAttribute("href", "#/experiments/exp_x/5");
+  });
+
+  it("the history lists who decided, oldest first", async () => {
+    setup(two);
+    expect(await screen.findByText("판정기")).toBeInTheDocument();
+    expect(screen.getByText("unsure")).toBeInTheDocument();
+  });
+
+  it("polling keeps a typed reason and the selection", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = setup(two);
+      await screen.findByRole("heading", { level: 2, name: /IPI-001/ });
+      fireEvent.click(screen.getByRole("button", { name: /IPI-002/ }));
+      const box = (await screen.findByLabelText("이유")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "쓰는 중" } });
+      const n = api.mock.calls.filter(([, p]) => String(p).endsWith("/review") && String(p).includes("experiments")).length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+      expect(api.mock.calls.filter(([, p]) => String(p).endsWith("/review") && String(p).includes("experiments")).length).toBeGreaterThan(n);
+      expect((screen.getByLabelText("이유") as HTMLTextAreaElement).value).toBe("쓰는 중");
+      expect(screen.getByRole("heading", { level: 2, name: /IPI-002/ })).toBeInTheDocument();
+    } finally { vi.useRealTimers(); }
+  });
+});
