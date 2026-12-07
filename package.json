@@ -19,6 +19,7 @@
     "fonts": "node scripts/fetch_fonts.mjs",
     "engine:sync": "python3 scripts/sync_engine.py --from ../KLASS/dashboard",
     "engine:seed": "cd engine && python3 -m klass_app.seed data/bench-4.3.1.db",
+    "engine:seed:pack": "cd engine && python3 -m klass_app.seed --pack data/bench-4.3.1.db data/bench-4.3.1.db.zip",
     "engine:test": "cd engine && KLASS_TEST_SEED=$PWD/data/bench-4.3.1.db python3 -m unittest discover -s tests -t .",
     "bench:test": "cd engine && BENCH_QUICK=1 python3 run_bench_tests.py",
     "e2e": "electron-vite build && playwright test"

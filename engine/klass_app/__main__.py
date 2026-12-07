@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 
+from .seed import SeedError
 from .server import build_context, make_server
 
 
@@ -33,7 +34,11 @@ def main(argv=None):
     sys.stdout = sys.stderr  # stdout is for the ready line alone: the workers may print
     # No workers yet: a batch resumed now would call models before the main process has sent the keys. Main starts
     # them with POST /v1/workers/start once it has.
-    ctx = build_context(os.path.abspath(args.data_dir), os.path.abspath(args.seed), workers=False)
+    try:
+        ctx = build_context(os.path.abspath(args.data_dir), os.path.abspath(args.seed), workers=False)
+    except SeedError as e:
+        print("seed: %s" % e, file=sys.stderr)
+        sys.exit(3)
     server = make_server(token, ctx)
     threading.Thread(target=_exit_on_stdin_eof, daemon=True).start()
     out.write(json.dumps({"event": "ready", "port": server.server_address[1],

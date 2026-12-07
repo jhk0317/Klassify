@@ -71,7 +71,7 @@ class HTTPError(Exception):
 @ROUTER.route("GET", "/v1/health")
 def health(ctx, params, query, body):
     return 200, {"ok": True, "engine_version": ctx.engine_version, "set": {"id": SET_ID, "version": SET_VERSION},
-                 "probe_version": PROBE_VERSION, "python": platform.python_version(), "data_dir": ctx.data_dir, "seed_mismatch": ctx.seed_mismatch}
+                 "probe_version": PROBE_VERSION, "python": platform.python_version(), "python_path": sys.executable, "data_dir": ctx.data_dir, "seed_mismatch": ctx.seed_mismatch}
 
 
 @ROUTER.route("PUT", "/v1/secrets/{name}")

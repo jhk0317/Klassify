@@ -1,13 +1,39 @@
+import hashlib
 import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 
 from bench.store import Store
-from klass_app.seed import SET_ID, SET_VERSION, ensure_data
+from klass_app.seed import SET_ID, SET_VERSION, SeedError, ensure_data, pack_seed
+from klass_app.sets import CANARY, SET_PASSWORD
 from tests.helpers import seed_path
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(ENGINE)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def make_zip(out, members, password=SET_PASSWORD):
+    """zip -e the {name: bytes} members into out."""
+    stage = tempfile.mkdtemp(prefix="klass-stage-")
+    for name, data in members.items():
+        with open(os.path.join(stage, name), "wb") as f:
+            f.write(data)
+    subprocess.run(["zip", "-q", "-X", "-e", "-P", password, out, *members], cwd=stage, check=True)
+    shutil.rmtree(stage)
+    return out
 
 
 class SeedTest(unittest.TestCase):
@@ -48,6 +74,72 @@ class SeedTest(unittest.TestCase):
             self.assertEqual(store.get_meta("app:test-marker"), "kept")
         finally:
             store.close()
+
+    def packed(self):
+        out = os.path.join(tempfile.mkdtemp(prefix="klass-pack-"), "seed.zip")
+        pack_seed(self.path, out, os.path.join(ROOT, "LICENSE-DATA"))
+        return out
+
+    def tampered(self, name="SEED.json", password=SET_PASSWORD, with_seed_json=True):
+        members = {"bench-4.3.1.db": b"not a database"}
+        if with_seed_json:
+            members["SEED.json"] = json.dumps({"file": "bench-4.3.1.db", "sha256": "0" * 64}).encode()
+        return make_zip(os.path.join(tempfile.mkdtemp(prefix="klass-bad-"), "seed.zip"), members, password)
+
+    def test_pack_seed_is_encrypted_with_canary(self):
+        out = self.packed()
+        with zipfile.ZipFile(out) as z:
+            self.assertEqual(z.comment.decode(), CANARY)
+            self.assertTrue(all(i.flag_bits & 1 for i in z.infolist()))
+            self.assertEqual(sorted(z.namelist()), ["CANARY.txt", "LICENSE-DATA", "SEED.json", "bench-4.3.1.db"])
+            self.assertEqual(json.loads(z.read("SEED.json", pwd=SET_PASSWORD.encode())),
+                             {"file": "bench-4.3.1.db", "sha256": sha256(self.path)})
+
+    def test_pack_seed_returns_zip_and_sha256(self):
+        out = self.packed()
+        self.assertEqual(pack_seed(self.path, out, os.path.join(ROOT, "LICENSE-DATA")),
+                         {"zip": out, "sha256": sha256(self.path)})
+
+    def test_ensure_data_from_packed_seed_copies_once(self):
+        d = tempfile.mkdtemp(prefix="klass-data-")
+        zip_path = self.packed()
+        db = ensure_data(d, zip_path)
+        self.assertEqual(db, os.path.join(d, "bench.db"))
+        self.assertEqual(sha256(db), sha256(self.path))
+        store = Store(db)
+        store.set_meta("app:test-marker", "kept")
+        store.close()
+        self.assertEqual(ensure_data(d, zip_path), db)
+        store = Store(db)
+        try:
+            self.assertEqual(store.get_meta("app:test-marker"), "kept")
+        finally:
+            store.close()
+        for name in ("bench.db.tmp", "SEED.json", "CANARY.txt", "LICENSE-DATA", "bench-4.3.1.db"):
+            self.assertFalse(os.path.exists(os.path.join(d, name)), name)
+
+    def test_ensure_data_rejects_tampered_packed_seed(self):
+        d = tempfile.mkdtemp(prefix="klass-data-")
+        with self.assertRaises(SeedError):
+            ensure_data(d, self.tampered())
+        self.assertEqual(os.listdir(d), [])
+
+    def test_ensure_data_rejects_unreadable_packed_seed(self):
+        d = tempfile.mkdtemp(prefix="klass-data-")
+        with self.assertRaises(SeedError):
+            ensure_data(d, self.tampered(password="another-password"))
+        with self.assertRaises(SeedError):
+            ensure_data(d, self.tampered(with_seed_json=False))
+        self.assertEqual(os.listdir(d), [])
+
+    def test_main_exits_3_on_damaged_seed(self):
+        d = tempfile.mkdtemp(prefix="klass-data-")
+        env = dict(os.environ, KLASS_ENGINE_TOKEN="t")
+        r = subprocess.run([sys.executable, "-m", "klass_app", "--data-dir", d, "--seed", self.tampered()],
+                           cwd=ENGINE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 3)
+        self.assertNotIn("ready", r.stdout)
+        self.assertTrue(r.stderr.strip())
 
 
 if __name__ == "__main__":

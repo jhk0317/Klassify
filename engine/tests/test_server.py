@@ -45,6 +45,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(body["probe_version"], "probe-1")
         self.assertEqual(body["python"], platform.python_version())
 
+    def test_health_reports_python_path(self):
+        status, body, _ = self.engine.call("GET", "/v1/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["python_path"], sys.executable)
+
     def test_secret_roundtrip_not_exposed(self):
         status, _, _ = self.engine.call("PUT", "/v1/secrets/openrouter", {"value": "sk-or-test"})
         self.assertEqual(status, 204)
