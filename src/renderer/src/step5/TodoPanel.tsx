@@ -1,0 +1,48 @@
+import type { ScorecardModel } from "../api";
+import ko from "../copy/ko";
+import { Button } from "../ui/Button";
+import { rangeSentences } from "./summary";
+import type { Retry } from "./useRetry";
+
+const r = ko.report;
+const sum = (ms: ScorecardModel[], f: (m: ScorecardModel) => number) => ms.reduce((n, m) => n + f(m), 0);
+
+/** What is still open on the scorecard, and what is already folded in. A block shows only when its count is above 0. */
+export function TodoPanel({ expId, models, retry }: { expId: string; models: ScorecardModel[]; retry: Retry }) {
+  const left = sum(models, (m) => m.review_left);
+  const human = sum(models, (m) => m.human_checks);
+  const errors = sum(models, (m) => m.errors);
+  const rejected = sum(models, (m) => m.retry.rejected);
+  const retryable = models.filter((m) => m.retry.errors > 0);
+  if (left + human + errors === 0) return null;
+  return (
+    <div className="rp-todo">
+      {left > 0 && (
+        <div className="rp-st">
+          <span className="rp-todo-title sig">{r.reviewLeft(left)}</span>
+          <div className="rp-st-text">
+            {models.flatMap((m) => rangeSentences(m).map((t) => <p key={m.endpoint_id + t}>{t}</p>))}
+          </div>
+          <a href={`#/experiments/${expId}/4`}>{r.seeReview}</a>
+        </div>
+      )}
+      {human > 0 && (
+        <div className="rp-st">
+          <span className="rp-todo-title">{r.humanIn(human)}</span>
+          <div className="rp-st-text"><p>{r.humanDetail(human)}</p></div>
+        </div>
+      )}
+      {errors > 0 && (
+        <div className="rp-st">
+          <span className="rp-todo-title sig">{r.errorsOut(errors)}</span>
+          <div className="rp-st-text">{rejected > 0 && <p>{r.rejected(rejected)}</p>}</div>
+          {retryable.map((m) => (
+            <Button key={m.endpoint_id} disabled={retry.busy === `${m.endpoint_id}:errors`} onClick={() => retry.run(m.endpoint_id, "errors")}>
+              {(models.length > 1 ? `${m.label} ` : "") + r.retryErrors(m.retry.errors)}
+            </Button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

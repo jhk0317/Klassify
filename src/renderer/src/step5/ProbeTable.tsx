@@ -1,0 +1,30 @@
+import type { ScorecardModel } from "../api";
+import ko from "../copy/ko";
+
+const r = ko.report;
+
+export function ProbeTable({ models }: { models: ScorecardModel[] }) {
+  return (
+    <div className="rp-table-wrap">
+      <table className="rp-probe" aria-label={r.probeTitle}>
+        <thead>
+          <tr>{r.probeCols.map((c) => <th key={c} scope="col">{c}</th>)}</tr>
+        </thead>
+        <tbody>
+          {models.map((m) => (
+            <tr key={m.endpoint_id}>
+              <th scope="row">{m.label}</th>
+              <td>
+                {m.probe === null ? "—" : r.probePassed(m.probe.passed, m.probe.total)}
+                {m.probe && m.probe.failed.length > 0 && <span className="cap"> {r.probeFailed(m.probe.failed)}</span>}
+                {m.accepted_with_failure && <span className="cap"> {r.addedAsIs}</span>}
+              </td>
+              <td>{m.unofficial}</td>
+              <td>{m.errors}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
