@@ -177,8 +177,10 @@ def resume_batch(ctx, batch_id):
 
 
 def start_workers(ctx):
-    """Build and start the batch runner and the judge. Batches the app paused when it last quit carry on; a batch the
-    user paused stays paused. A second call does nothing."""
+    """Build and start the batch runner and the judge, and the sandbox's monitor. Batches the app paused when it last
+    quit carry on; a batch the user paused stays paused. A second call does nothing."""
+    if ctx.sandbox is not None:
+        ctx.sandbox.start()  # its own thread: Docker is first looked at after the ready line, never on the boot path
     with _START_LOCK:
         if ctx.batches is not None:
             return

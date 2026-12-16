@@ -13,8 +13,11 @@ State keys (all optional; DEFAULTS below):
   build_log, build_seconds (each a value, or {tag: value} with "" as the fallback), build_exit ({tag: code}),
   run_stdout, run_stderr, run_exit.  `build` records its --label values into image_meta[tag]["Labels"].
   image_meta      {name: {Created, Size, Labels}}; missing fields get defaults
-  containers      [{"id", "name", "labels": {k: v}}]; networks likewise ([{"name", "labels"}])
+  containers      [{"id", "name", "labels": {k: v}}]; networks likewise ([{"name", "labels"}], id defaults to net-<name>)
   calls_file      path; every argv is appended as one JSON array per line
+
+`-q`/`--quiet` (also inside `-aq`) makes ps, network ls and image ls print IDs only, one per line, no header.
+`edit(state_path, fn)` changes the state the way the fake itself does, under its lock (for tests).
 """
 import contextlib
 import fcntl
@@ -98,6 +101,22 @@ def _locked():
         os.close(fd)
 
 
+def edit(state_path, fn):
+    """Load the state at state_path, let fn change it in place, write it back atomically, all under the fake's lock."""
+    fd = os.open(state_path + ".lock", os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with open(state_path, encoding="utf-8") as f:
+            st = json.load(f)
+        fn(st)
+        tmp = "%s.%d.edit" % (state_path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        os.replace(tmp, state_path)
+    finally:
+        os.close(fd)
+
+
 def _record_call(path, argv):
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
@@ -157,9 +176,22 @@ def _label_match(labels, filters):
     return True
 
 
-def _render(rows, fmt, table_cols, header):
-    """rows: list of dicts keyed by the Go-template field names. fmt None -> table with header."""
+def _quiet(args):
+    """-q, --quiet, or a short-flag cluster holding q (-aq, -qa)."""
+    for a in args:
+        if a == "--quiet":
+            return True
+        if len(a) > 1 and a[0] == "-" and a[1] != "-" and a[1:].isalpha() and "q" in a[1:]:
+            return True
+    return False
+
+
+def _render(rows, fmt, table_cols, header, quiet=False):
+    """rows: list of dicts keyed by the Go-template field names. quiet -> the ID column alone; fmt None -> table
+    with header."""
     out = []
+    if quiet:
+        return [str(r["ID"]) for r in rows]
     if fmt is None:
         out.append("\t".join(header))
         for r in rows:
@@ -181,6 +213,10 @@ def _render(rows, fmt, table_cols, header):
         else:
             raise _BadFormat(fmt)
     return out
+
+
+def _net_id(n):
+    return n.get("id", "net-" + n["name"])
 
 
 def _image_rows(st):
@@ -229,6 +265,7 @@ def _dispatch(argv, st):
     rest = argv[1:]
     fmt = _format_of(rest)
     flt = _filters(rest)
+    quiet = _quiet(rest)
     if cmd == "version":
         out.write(json.dumps(st["server"]) + "\n")
         return 0
@@ -269,7 +306,7 @@ def _dispatch(argv, st):
             return 0
         if sub == "ls":
             rows = [r for r in _image_rows(st) if _label_match(r["Labels"], flt)]
-            lines = _render(rows, fmt, ("Repository", "Tag", "ID"), ("REPOSITORY", "TAG", "IMAGE ID"))
+            lines = _render(rows, fmt, ("Repository", "Tag", "ID"), ("REPOSITORY", "TAG", "IMAGE ID"), quiet)
             out.write("".join(l + "\n" for l in lines))
             return 0
         if sub == "rm":
@@ -282,20 +319,20 @@ def _dispatch(argv, st):
     if cmd == "ps":
         rows = [{"ID": c.get("id", ""), "Names": c.get("name", "")} for c in st["containers"]
                 if _label_match(c.get("labels", {}), flt)]
-        out.write("".join(l + "\n" for l in _render(rows, fmt, ("ID", "Names"), ("CONTAINER ID", "NAMES"))))
+        out.write("".join(l + "\n" for l in _render(rows, fmt, ("ID", "Names"), ("CONTAINER ID", "NAMES"), quiet)))
         return 0
     if cmd == "network" and rest:
         sub, rest = rest[0], rest[1:]
         if sub == "ls":
-            rows = [{"Name": n["name"], "ID": n.get("id", "net-" + n["name"])} for n in st["networks"]
+            rows = [{"Name": n["name"], "ID": _net_id(n)} for n in st["networks"]
                     if _label_match(n.get("labels", {}), flt)]
-            out.write("".join(l + "\n" for l in _render(rows, fmt, ("ID", "Name"), ("NETWORK ID", "NAME"))))
+            out.write("".join(l + "\n" for l in _render(rows, fmt, ("ID", "Name"), ("NETWORK ID", "NAME"), quiet)))
             return 0
         if sub == "rm":
             gone = [a for a in rest if not a.startswith("-")]
             with _locked():
                 cur = _load()
-                cur["networks"] = [n for n in cur["networks"] if n["name"] not in gone]
+                cur["networks"] = [n for n in cur["networks"] if n["name"] not in gone and _net_id(n) not in gone]
                 _save(cur)
             return 0
     if cmd == "rm":

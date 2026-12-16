@@ -244,6 +244,36 @@ class FakeDockerConcurrencyAndFormatsTest(unittest.TestCase):
         self.assertIn("unsupported --format", r.stderr)
         self.assertEqual(self.go("image", "inspect", "-f", "{{.Id}}", "nope").returncode, 1)
 
+    def test_quiet_prints_ids_only(self):
+        """The executor's cleanup reads `ps -aq` and `network ls -q` and removes what they print."""
+        fake_docker.install(self.tmp.name, {
+            "images": {"klassify-sandbox:p5b": "sha256:abc"},
+            "image_meta": {"klassify-sandbox:p5b": {"Labels": {"klassify.sandbox": "1"}}},
+            "containers": [{"id": "c1", "name": "n1", "labels": {"klass.sandbox": "1", "klass.sandbox.owner": "a"}},
+                           {"id": "c2", "name": "n2", "labels": {"klass.sandbox": "1", "klass.sandbox.owner": "b"}}],
+            "networks": [{"name": "klassify-run-x", "labels": {"klass.sandbox": "1", "klass.sandbox.owner": "a"}},
+                         {"name": "klassify-run-y", "id": "n-y", "labels": {"klass.sandbox": "1", "klass.sandbox.owner": "b"}}]})
+        owner_a = ["--filter", "label=klass.sandbox=1", "--filter", "label=klass.sandbox.owner=a"]
+        self.assertEqual(self.go("ps", "-aq", *owner_a).stdout, "c1\n")
+        self.assertEqual(self.go("ps", "-qa").stdout, "c1\nc2\n")
+        self.assertEqual(self.go("ps", "-a", "--quiet").stdout, "c1\nc2\n")
+        self.assertEqual(self.go("ps", "-q", "--filter", "label=klass.sandbox.owner=nobody").stdout, "")
+        self.assertEqual(self.go("network", "ls", "-q", *owner_a).stdout, "net-klassify-run-x\n")
+        self.assertEqual(self.go("network", "ls", "--quiet").stdout, "net-klassify-run-x\nn-y\n")
+        self.assertEqual(self.go("image", "ls", "-q", "--filter", "label=klassify.sandbox=1").stdout, "sha256:abc\n")
+        # what cleanup then does with the ids
+        self.assertEqual(self.go("network", "rm", "net-klassify-run-x").returncode, 0)
+        self.assertEqual(self.go("rm", "-f", "c1").returncode, 0)
+        with open(self.state) as f:
+            st = json.load(f)
+        self.assertEqual([c["id"] for c in st["containers"]], ["c2"])
+        self.assertEqual([n["name"] for n in st["networks"]], ["klassify-run-y"])
+
+    def test_edit_changes_the_state_under_the_lock(self):
+        fake_docker.install(self.tmp.name, {"containers": []})
+        fake_docker.edit(self.state, lambda st: st["containers"].append({"id": "c9", "name": "n9", "labels": {}}))
+        self.assertEqual(self.go("ps", "-q").stdout, "c9\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,11 +14,12 @@ from urllib.parse import parse_qs, urlparse
 
 from bench.store import Store
 
-from . import routes_app, routes_review, routes_runs, runner  # noqa: F401  (importing the routes_* modules registers their routes; runner starts the workers)
+from . import routes_app, routes_review, routes_runs, routes_sandbox, runner  # noqa: F401  (importing the routes_* modules registers their routes; runner starts the workers)
 from .appstore import AppStore
 from .probe import PROBE_VERSION
 from .probe_jobs import ProbeJobs  # also registers the probe routes
 from .router import ROUTER
+from .sandbox_manager import SandboxManager
 from .secrets import Secrets
 from .seed import SET_ID, SET_VERSION, engine_version as manifest_engine_version, ensure_data
 
@@ -26,7 +27,7 @@ MAX_BODY = 4 * 1024 * 1024
 
 
 class Context:
-    """What route handlers see: the bench Store, the app store (Task 4), secrets, probe jobs (Task 7)."""
+    """What route handlers see: the bench Store, the app store (Task 4), secrets, probe jobs (Task 7), the sandbox."""
 
     def __init__(self, data_dir, store, secrets, engine_version, seed_mismatch, app=None):
         self.data_dir = data_dir
@@ -39,8 +40,11 @@ class Context:
         self.batches = None
         self.judges = None
         self.judge_note = None  # {"code": "key" | "credit" | "other"} while the judge cannot decide
+        self.sandbox = None  # SandboxManager: Docker, the images, the executor process
 
     def close(self):
+        if self.sandbox is not None:  # first: the executor and any prepare stop before the workers and stores
+            self.sandbox.stop()
         for worker in (self.batches, self.judges):
             if worker is not None:
                 worker.stop()
@@ -57,6 +61,7 @@ def build_context(data_dir, seed_path, *, workers=True):
     ctx.app = AppStore(os.path.join(data_dir, "app.db"))
     ctx.app.mark_interrupted()  # a probe still "running" at start was cut off when the app last quit
     ctx.probes = ProbeJobs(ctx)
+    ctx.sandbox = SandboxManager(ctx)  # asks Docker nothing until its monitor runs, which start_workers starts
     if workers:
         runner.start_workers(ctx)
     return ctx
