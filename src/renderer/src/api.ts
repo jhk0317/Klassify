@@ -37,6 +37,25 @@ async function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: u
   return r.json as T;
 }
 
+export interface Sandbox {
+  docker: {
+    state: "missing" | "stopped" | "unsupported" | "ready";
+    version: string | null; arch: string | null; mem_bytes: number | null; cpus: number | null;
+  };
+  image: {
+    state: "none" | "building" | "ready" | "stale" | "failed";
+    step: number | null; steps: number | null; step_name: "fakenet" | "ca" | "base" | "ca_layer" | "office" | null;
+    reason: null | "network" | "disk" | "docker" | "cancelled" | "other";
+    size_bytes: number | null; built_at: string | null;
+  };
+  executor: { state: "off" | "starting" | "ready" | "failed"; reason: string | null };
+  runs_at_once: number;
+  owner: string;
+}
+export const getSandbox = () => call<Sandbox>("GET", "/v1/sandbox");
+export const prepareSandbox = () => call<Sandbox>("POST", "/v1/sandbox/prepare");
+export const cancelPrepare = () => call<unknown>("DELETE", "/v1/sandbox/prepare");
+
 export const listExperiments = () => call<{ experiments: Experiment[] }>("GET", "/v1/experiments").then((j) => j.experiments);
 export const createExperiment = (name: string) => call<Experiment>("POST", "/v1/experiments", { name });
 export const getExperiment = (id: string) => call<Experiment>("GET", `/v1/experiments/${id}`);

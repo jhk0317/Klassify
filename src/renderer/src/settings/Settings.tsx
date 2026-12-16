@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { RendererSecret } from "../../../preload/bridge";
-import { getHealth, type Health } from "../api";
+import { cancelPrepare, getHealth, getSandbox, prepareSandbox, type Health, type Sandbox } from "../api";
 import ko from "../copy/ko";
 import { Button } from "../ui/Button";
 import { PageHead } from "../ui/PageHead";
@@ -67,26 +67,107 @@ function KeyRow({ name, has, onSaved }: { name: RendererSecret; has: boolean; on
   );
 }
 
+const gb = (b: number, unit: number) => (b / unit).toFixed(1);
+// Docker's Created time carries nanoseconds; Date parses milliseconds only.
+const day = (iso: string | null) => {
+  if (!iso) return "";
+  const d = new Date(iso.replace(/(\.\d{3})\d+/, "$1"));
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("ko-KR", { month: "long", day: "numeric" });
+};
+
+function DockerState({ sb }: { sb: Sandbox }) {
+  const d = sb.docker;
+  if (d.state === "ready") {
+    return (
+      <span className="setting-state">
+        <StatusMark tone="ok">{c.dockerFound(d.version ?? "")}</StatusMark>
+        {d.mem_bytes != null && <span className="small">{c.dockerMemory(gb(d.mem_bytes, 2 ** 30), sb.runs_at_once)}</span>}
+      </span>
+    );
+  }
+  if (d.state === "stopped") {
+    return (
+      <span className="setting-state">
+        <StatusMark tone="fail">{c.dockerStopped}</StatusMark>
+        <span className="small">{c.dockerStoppedHint}</span>
+      </span>
+    );
+  }
+  if (d.state === "unsupported") return <StatusMark tone="fail">{c.dockerUnsupported}</StatusMark>;
+  return (
+    <>
+      <span className="setting-state">
+        <StatusMark tone="fail">{c.dockerMissing}</StatusMark>
+        <span className="small sig">{c.dockerConsequence}</span>
+      </span>
+      <Button onClick={() => window.klass.openDockerGuide()}>{c.dockerGuide}</Button>
+    </>
+  );
+}
+
+function ImageState({ sb, onMake, onStop }: { sb: Sandbox; onMake: () => void; onStop: () => void }) {
+  const im = sb.image;
+  const canMake = im.state === "none" || im.state === "stale" || im.state === "failed";
+  return (
+    <>
+      <span className="setting-state">
+        {im.state === "none" && <StatusMark tone="none">{c.imageNone}</StatusMark>}
+        {im.state === "ready" && (
+          <StatusMark tone="ok">{c.imageReady(im.size_bytes != null ? `${gb(im.size_bytes, 1e9)} GB` : "", day(im.built_at))}</StatusMark>
+        )}
+        {im.state === "stale" && <StatusMark tone="fail">{c.imageStale}</StatusMark>}
+        {im.state === "building" && (
+          <StatusMark tone="running">{c.imageBuilding(im.step ?? 0, im.steps ?? 0, (im.step_name && c.stepNames[im.step_name]) || "")}</StatusMark>
+        )}
+        {im.state === "failed" && (
+          <StatusMark tone="fail">{c.imageFailed[im.reason ?? "other"] ?? c.imageFailed.other}</StatusMark>
+        )}
+        {sb.executor?.state === "failed" && <span className="small sig">{c.executorFailed}</span>}
+      </span>
+      {canMake && <Button disabled={sb.docker.state !== "ready"} onClick={onMake}>{c.makeNow}</Button>}
+      {im.state === "building" && <Button onClick={onStop}>중단</Button>}
+    </>
+  );
+}
+
 export function Settings() {
   const [status, setStatus] = useState<Record<RendererSecret, boolean> | null>(null);
-  const [docker, setDocker] = useState<{ available: boolean; version?: string } | null>(null);
+  const [sb, setSb] = useState<Sandbox | null>(null);
   const [dataDir, setDataDir] = useState("");
   const [health, setHealth] = useState<Health | null>(null);
   const refresh = () => window.klass.secretStatus().then(setStatus);
 
   useEffect(() => {
     refresh();
-    // Temporary: Task 11 replaces this section with the sandbox card.
-    window.klass.api("GET", "/v1/sandbox").then(
-      (r) => {
-        const d = (r.json as { docker?: { state?: string; version?: string | null } } | null)?.docker;
-        setDocker(d?.state === "ready" ? { available: true, version: d.version ?? undefined } : { available: false });
-      },
-      () => setDocker({ available: false }),
-    );
     window.klass.dataDir().then(setDataDir);
     getHealth().then(setHealth, () => undefined);
   }, []);
+
+  const building = sb?.image?.state === "building";
+  const loadSandbox = () => getSandbox().then((j) => { if (j?.docker) setSb(j); }, () => undefined);
+  useEffect(() => {
+    loadSandbox();
+  }, []);
+  useEffect(() => {
+    const t = setInterval(loadSandbox, building ? 2000 : 10000);
+    return () => clearInterval(t);
+  }, [building]);
+
+  async function makeNow() {
+    try {
+      setSb(await prepareSandbox());
+    } catch {
+      loadSandbox();
+    }
+  }
+  async function stopMaking() {
+    try {
+      await cancelPrepare();
+    } catch {
+      /* the next poll shows where it stands */
+    }
+    loadSandbox();
+  }
 
   return (
     <main className="page settings">
@@ -101,18 +182,13 @@ export function Settings() {
       <section>
         <SectionHead label={c.docker} />
         <SettingRow name={c.dockerStatus} hint={c.dockerHint}>
-          {docker && (docker.available ? (
-            <StatusMark tone="ok">{c.dockerFound(docker.version ?? "")}</StatusMark>
-          ) : (
-            <>
-              <span className="setting-state">
-                <StatusMark tone="fail">{c.dockerMissing}</StatusMark>
-                <span className="small sig">{c.dockerConsequence}</span>
-              </span>
-              <Button onClick={() => window.klass.openDockerGuide()}>{c.dockerGuide}</Button>
-            </>
-          ))}
+          {sb && <DockerState sb={sb} />}
         </SettingRow>
+        {sb?.image && (
+          <SettingRow name={c.image} hint={c.imageHint}>
+            <ImageState sb={sb} onMake={makeNow} onStop={stopMaking} />
+          </SettingRow>
+        )}
       </section>
 
       <section>
