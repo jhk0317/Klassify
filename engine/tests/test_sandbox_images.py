@@ -70,12 +70,27 @@ class NamesAndStatus(Base):
         self.docker(images=imgs, image_meta={n: {"Size": 100} for n in names.values()})
         s = si.status(d, TAG)
         self.assertEqual(s["state"], "ready")
-        self.assertEqual(s["size_bytes"], 400)
+        self.assertEqual(s["size_bytes"], 200)  # office + fakenet; the rest is shared layers
         self.assertEqual(set(s["images"]), set(names.values()))
         del imgs[names["office"]]
         self.docker(images=imgs)
         s = si.status(d, TAG)
         self.assertEqual((s["state"], s["size_bytes"]), ("none", None))
+
+    def test_status_matches_the_ca(self):
+        d = self.docker()
+        self.run_to_end(d)
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "ready")
+        self.assertEqual(si.status(d, TAG, self.data)["size_bytes"], 2000000)
+        builds = [a for a in self.argvs() if a[0] == "build"]
+        self.assertEqual(len([b for b in builds if any(x.startswith("klassify.sandbox.ca=") for x in b)]), 2)
+        crt = os.path.join(self.data, "sandbox", "ca", "sandbox-ca.crt")
+        with open(crt, "a") as f:
+            f.write("# changed\n")
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "stale")
+        self.assertEqual(si.status(d, TAG)["state"], "ready")
+        os.remove(crt)
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "stale")
 
     def test_status_docker_down_is_none(self):
         self.assertEqual(si.status(self.docker(down=True), TAG)["state"], "none")
@@ -123,6 +138,7 @@ class PrepareTest(Base):
         run = [a for a in self.argvs() if a[0] == "run"][0]
         self.assertIn("--network", run)
         self.assertIn("none", run)
+        self.assertEqual(run[run.index("--log-driver") + 1], "none")
         cadir = os.path.join(self.data, "sandbox", "ca")
         key = os.path.join(cadir, "sandbox-ca.key")
         self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
@@ -144,6 +160,7 @@ class PrepareTest(Base):
         cases = [
             ("network", "Temporary failure resolving 'archive.ubuntu.com'\n"),
             ("network", "dial tcp: i/o timeout\n"),
+            ("network", "dial tcp: lookup registry-1.docker.io: no such host\n"),
             ("disk", "write /var/lib: no space left on device\n"),
             ("docker", "Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?\n"),
             ("other", "something odd happened\n"),
@@ -235,6 +252,12 @@ class PrepareTest(Base):
         self.assertFalse(set(old) & left)
         self.assertIn("ubuntu:24.04", left)
         self.assertTrue(set(self.names.values()) <= left)
+
+    def test_docker_none_fails_with_reason_docker(self):
+        p = self.prepare(None)
+        p.start()
+        p.join(10)
+        self.assertEqual((p.snapshot()["state"], p.snapshot()["reason"]), ("failed", "docker"))
 
     def test_docker_calls_use_the_minimal_env(self):
         from klass_app import sandbox_docker as sd

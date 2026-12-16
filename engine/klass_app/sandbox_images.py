@@ -1,7 +1,9 @@
 """Build the four sandbox images on the user's machine, with a CA made once per install."""
+import hashlib
 import json
 import os
 import re
+import signal
 import shutil
 import subprocess
 import threading
@@ -13,7 +15,7 @@ STEPS = ("fakenet", "ca", "base", "ca_layer", "office")
 _LABEL = "klassify.sandbox=1"
 _TAIL_BYTES = 8192
 _NETWORK = ("Temporary failure resolving", "Could not resolve", "i/o timeout", "TLS handshake timeout",
-            "connection refused", "Failed to fetch")
+            "connection refused", "Failed to fetch", "no such host", "network is unreachable", "dial tcp")
 
 
 def image_names(tag):
@@ -34,8 +36,33 @@ def _labelled(docker):
     return [l.strip() for l in (out or "").splitlines() if l.strip()]
 
 
-def status(docker, tag):
-    """ready: all four tagged images exist. stale: not ready, but some klassify.sandbox=1 image does."""
+def ca_fingerprint(crt_path):
+    """First 16 hex of sha256 of the crt bytes, or None when unreadable."""
+    try:
+        with open(crt_path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:16]
+    except OSError:
+        return None
+
+
+def _ca_matches(docker, names, data_dir):
+    want = ca_fingerprint(os.path.join(data_dir, "sandbox", "ca", "sandbox-ca.crt"))
+    if want is None:
+        return False
+    for key in ("sandbox", "office"):
+        raw = _run(docker, ["image", "inspect", "--format", "{{json .Config.Labels}}", names[key]])
+        try:
+            labels = json.loads(raw) if raw else None
+        except ValueError:
+            labels = None
+        if not isinstance(labels, dict) or labels.get("klassify.sandbox.ca") != want:
+            return False
+    return True
+
+
+def status(docker, tag, data_dir=None):
+    """ready: all four tagged images exist (and, given data_dir, carry this install's CA). stale: not ready,
+    but some klassify.sandbox=1 image exists."""
     names = image_names(tag)
     images = {}
     if docker:
@@ -43,9 +70,9 @@ def status(docker, tag):
             iid = _run(docker, ["image", "inspect", "--format", "{{.Id}}", name])
             if iid:
                 images[name] = iid
-    if len(images) == len(names):
-        total = 0
-        for name in names.values():
+    if len(images) == len(names) and (data_dir is None or _ca_matches(docker, names, data_dir)):
+        total = 0  # .Size counts parent layers: office already holds sandbox and base, so add only fakenet
+        for name in (names["office"], names["fakenet"]):
             size = _run(docker, ["image", "inspect", "--format", "{{.Size}}", name])
             try:
                 total += int(size)
@@ -71,9 +98,16 @@ def last_failure(data_dir):
     return data if isinstance(data, dict) else None
 
 
-def _write_atomic(path, text, mode=0o644):
+def _write_atomic(path, text, mode=0o644, exclusive=False):
     tmp = "%s.%d.tmp" % (path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if exclusive:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        flags |= os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
@@ -154,17 +188,16 @@ class Prepare:
 
     @staticmethod
     def _stop(proc):
-        try:
-            proc.terminate()
-        except OSError:
-            return
-
-        def later():
+        """SIGTERM the child's whole process group (buildx holds the pipe), SIGKILL after 3 s."""
+        def sig(n):
             try:
-                if proc.poll() is None:
-                    proc.kill()
+                os.killpg(proc.pid, n)
             except OSError:
                 pass
+        sig(signal.SIGTERM)
+
+        def later():
+            sig(signal.SIGKILL)
         t = threading.Timer(3.0, later)
         t.daemon = True
         t.start()
@@ -183,9 +216,12 @@ class Prepare:
         with self._lock:
             if self._cancel:
                 raise _Cancelled()
+            if not self.docker:
+                raise _Failed("docker", "docker was not found")
             try:
                 proc = subprocess.Popen([self.docker] + args, stdout=subprocess.PIPE, stderr=stderr, text=True,
-                                        errors="replace", env=docker_env(), stdin=subprocess.DEVNULL)
+                                        errors="replace", env=docker_env(), stdin=subprocess.DEVNULL,
+                                        start_new_session=True)
             except OSError as e:
                 raise _Failed("docker", str(e)[:400])
             self._proc = proc
@@ -197,9 +233,9 @@ class Prepare:
             if self._cancel:
                 raise _Cancelled()
 
-    def _build(self, extra, dockerfile, context, name):
+    def _build(self, extra, dockerfile, context, name, labels=()):
         args = (["build", "--progress=plain", "--label", _LABEL, "--label", "klassify.sandbox.source=" + self.tag]
-                + extra + ["-t", name, "-f", dockerfile, context])
+                + [x for l in labels for x in ("--label", l)] + extra + ["-t", name, "-f", dockerfile, context])
         proc = self._spawn(args, subprocess.STDOUT)
         tail = ""
         try:
@@ -247,6 +283,9 @@ class Prepare:
         os.makedirs(root, exist_ok=True)
 
         def step(i):
+            with self._lock:
+                if self._cancel:
+                    raise _Cancelled()
             self._emit(step=i, step_name=STEPS[i - 1])
 
         step(1)
@@ -260,19 +299,21 @@ class Prepare:
         shutil.rmtree(ca_build, ignore_errors=True)
         os.makedirs(ca_build)
         shutil.copyfile(os.path.join(root, "ca", "sandbox-ca.crt"), os.path.join(ca_build, "sandbox-ca.crt"))
+        ca_label = ["klassify.sandbox.ca=" + (ca_fingerprint(os.path.join(root, "ca", "sandbox-ca.crt")) or "")]
         self._build(["--build-arg", "BASE=" + n["base"]], os.path.join(sb, "image", "ca", "Dockerfile"),
-                    ca_build, n["sandbox"])
+                    ca_build, n["sandbox"], ca_label)
         step(5)
         self._build(["--build-arg", "BASE=" + n["sandbox"]], os.path.join(sb, "image", "office", "Dockerfile"),
-                    sb, n["office"])
+                    sb, n["office"], ca_label)
         self._remove_old()
 
     def _ca(self, fakenet, root):
         cadir = os.path.join(root, "ca")
         crt, key = os.path.join(cadir, "sandbox-ca.crt"), os.path.join(cadir, "sandbox-ca.key")
         if os.path.isfile(crt) and os.path.isfile(key):
+            os.chmod(cadir, 0o700)
             return
-        proc = self._spawn(["run", "--rm", "--network", "none", "--entrypoint", "openssl", fakenet, "req", "-x509",
+        proc = self._spawn(["run", "--rm", "--log-driver", "none", "--network", "none", "--entrypoint", "openssl", fakenet, "req", "-x509",
                             "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "3650", "-subj",
                             "/CN=Klassify Sandbox Root CA", "-addext", "basicConstraints=critical,CA:TRUE",
                             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
@@ -295,7 +336,7 @@ class Prepare:
                 os.remove(p)
             except OSError:
                 pass
-        _write_atomic(key, key_text + "\n", 0o600)  # key first: a crash leaves one half, which regenerates both
+        _write_atomic(key, key_text + "\n", 0o600, exclusive=True)  # key first: a crash leaves one half, which regenerates both
         _write_atomic(crt, crt_text + "\n", 0o644)
 
     def _remove_old(self):
@@ -303,4 +344,7 @@ class Prepare:
         for name in _labelled(self.docker):
             if name in keep or "<none>" in name:
                 continue
+            with self._lock:
+                if self._cancel:
+                    raise _Cancelled()
             _run(self.docker, ["image", "rm", name], timeout=60)
