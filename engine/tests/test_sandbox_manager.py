@@ -23,7 +23,8 @@ from tests import fake_docker
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE_HASH = seed.sandbox_source_hash()
 TAG = SOURCE_HASH[:12]
-NAMES = si.image_names(TAG)
+FP = hashlib.sha256(fake_docker.PEM_CERT.encode()).hexdigest()[:16]  # the fake's CA, as ready_images and a prepare write it
+NAMES = si.image_names(TAG, FP)
 TOOLS = ["exec_container", "run_macro", "run_notebook_cell", "run_shell"]
 ROUTE_KEYS = {"docker", "image", "executor", "runs_at_once", "owner"}
 
@@ -200,7 +201,8 @@ class StatusTest(Base):
         self.assertEqual(m.status()["docker"]["state"], "ready")
 
     def test_prepare_failure_shows_reason(self):
-        self.docker(build_exit={NAMES["fakenet"]: 1}, build_log="E: Temporary failure resolving 'ports.ubuntu.com'\n")
+        # it fails at base, after the ca step: the images can be named, so their re-read asks docker
+        self.docker(build_exit={NAMES["base"]: 1}, build_log="E: Temporary failure resolving 'ports.ubuntu.com'\n")
         m = self.manager(self.data())
         ended = []
         done = threading.Event()
@@ -213,7 +215,7 @@ class StatusTest(Base):
         build = max(i for i, c in enumerate(calls) if c[0] == "build")
         self.assertIn(["image", "inspect", "--format", "{{.Id}}", NAMES["fakenet"]], calls[build:])  # re-read at its end
         img = m.status()["image"]
-        self.assertEqual((img["state"], img["reason"], img["step"], img["step_name"]), ("failed", "network", 1, "fakenet"))
+        self.assertEqual((img["state"], img["reason"], img["step"], img["step_name"]), ("failed", "network", 3, "base"))
         self.assertEqual(m.status()["executor"]["state"], "off")
         self.assertFalse(m.ensure_running())  # no images: nothing to start
 
@@ -355,8 +357,8 @@ class ExecutorTest(Base):
         code = (
             "import json, os, sys\n"
             "from klass_app.sandbox_exec import Executor\n"
-            "from klass_app.sandbox_images import image_names\n"
-            "ex = Executor(sys.executable, sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], 2, image_names(sys.argv[5]))\n"
+            "from klass_app.sandbox_images import names_for\n"
+            "ex = Executor(sys.executable, sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], 2, names_for(sys.argv[2], sys.argv[5]))\n"
             "ex.start()\n"
             "print(json.dumps({'pid': ex.pid}), flush=True)\n"
             "sys.stdin.readline()\n"

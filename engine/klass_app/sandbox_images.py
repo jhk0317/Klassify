@@ -1,4 +1,9 @@
-"""Build the four sandbox images on the user's machine, with a CA made once per install."""
+"""Build the four sandbox images on the user's machine, with a CA made once per install.
+
+fakenet and base hold no CA: every install on a daemon shares them, tagged with the source tag. sandbox (the CA layer)
+and office carry the install's CA, so their tag is <source tag>-<CA fingerprint>: one install's build never retags or
+removes another's, and its sandboxes never trust another install's CA. `names_for` is the one place names come from.
+"""
 import hashlib
 import json
 import os
@@ -12,15 +17,39 @@ import time
 from klass_app.sandbox_docker import docker_env
 
 STEPS = ("fakenet", "ca", "base", "ca_layer", "office")
+CA_FREE = ("fakenet", "base")  # the images that hold no CA
 _LABEL = "klassify.sandbox=1"
 _TAIL_BYTES = 8192
 _NETWORK = ("Temporary failure resolving", "Could not resolve", "i/o timeout", "TLS handshake timeout",
             "connection refused", "Failed to fetch", "no such host", "network is unreachable", "dial tcp")
 
 
-def image_names(tag):
+def image_names(tag, ca_fp):
+    """The four names for source tag `tag` and the CA whose fingerprint is `ca_fp` (see names_for)."""
+    with_ca = "%s-%s" % (tag, ca_fp)
     return {"fakenet": "klassify-fakenet:" + tag, "base": "klassify-sandbox-base:" + tag,
-            "sandbox": "klassify-sandbox:" + tag, "office": "klassify-sandbox-office:" + tag}
+            "sandbox": "klassify-sandbox:" + with_ca, "office": "klassify-sandbox-office:" + with_ca}
+
+
+def _ca_paths(data_dir):
+    cadir = os.path.join(data_dir, "sandbox", "ca")
+    return os.path.join(cadir, "sandbox-ca.crt"), os.path.join(cadir, "sandbox-ca.key")
+
+
+def install_ca(data_dir):
+    """The fingerprint of this install's CA, or None while it has none (both halves are needed; a lone half is
+    remade by the next prepare)."""
+    crt, key = _ca_paths(data_dir)
+    if not os.path.isfile(key):
+        return None
+    return ca_fingerprint(crt)
+
+
+def names_for(data_dir, tag):
+    """This install's four image names, or None before its CA exists (prepare's ca step makes it, then names them).
+    Status, Prepare and the executor's environment (through the manager) all take their names from here."""
+    fp = install_ca(data_dir)
+    return image_names(tag, fp) if fp else None
 
 
 def _run(docker, args, timeout=30):
@@ -31,9 +60,11 @@ def _run(docker, args, timeout=30):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def _labelled(docker):
-    out = _run(docker, ["image", "ls", "--filter", "label=" + _LABEL, "--format", "{{.Repository}}:{{.Tag}}"])
-    return [l.strip() for l in (out or "").splitlines() if l.strip()]
+def _labelled(docker, *more):
+    """repo:tag of every klassify.sandbox=1 image that also carries each label in `more` (docker ANDs the filters)."""
+    flt = [x for label in (_LABEL,) + more for x in ("--filter", "label=" + label)]
+    out = _run(docker, ["image", "ls"] + flt + ["--format", "{{.Repository}}:{{.Tag}}"])
+    return [l.strip() for l in (out or "").splitlines() if l.strip() and "<none>" not in l]
 
 
 def ca_fingerprint(crt_path):
@@ -45,10 +76,8 @@ def ca_fingerprint(crt_path):
         return None
 
 
-def _ca_matches(docker, names, data_dir):
-    want = ca_fingerprint(os.path.join(data_dir, "sandbox", "ca", "sandbox-ca.crt"))
-    if want is None:
-        return False
+def _ca_matches(docker, names, want):
+    """A second guard behind the name: the CA-bearing images carry the CA label `want`."""
     for key in ("sandbox", "office"):
         raw = _run(docker, ["image", "inspect", "--format", "{{json .Config.Labels}}", names[key]])
         try:
@@ -60,28 +89,33 @@ def _ca_matches(docker, names, data_dir):
     return True
 
 
-def status(docker, tag, data_dir=None):
-    """ready: all four tagged images exist (and, given data_dir, carry this install's CA). stale: not ready,
-    but some klassify.sandbox=1 image exists."""
-    names = image_names(tag)
+def status(docker, tag, data_dir):
+    """{"state", "images" {name: id}, "size_bytes", "names"}. ready: this install's four images exist, and the CA-bearing
+    ones carry its CA. stale: not ready, but an image built for this install's CA under an older tag exists (the app
+    changed). none otherwise, and always before the install has a CA (names None)."""
+    names = names_for(data_dir, tag)
+    if names is None:
+        return {"state": "none", "images": {}, "size_bytes": None, "names": None}
+    fp = install_ca(data_dir)
     images = {}
     if docker:
         for name in names.values():
             iid = _run(docker, ["image", "inspect", "--format", "{{.Id}}", name])
             if iid:
                 images[name] = iid
-    if len(images) == len(names) and (data_dir is None or _ca_matches(docker, names, data_dir)):
+    out = {"state": "none", "images": images, "size_bytes": None, "names": names}
+    if len(images) == len(names) and _ca_matches(docker, names, fp):
         total = 0  # .Size counts parent layers: office already holds sandbox and base, so add only fakenet
         for name in (names["office"], names["fakenet"]):
             size = _run(docker, ["image", "inspect", "--format", "{{.Size}}", name])
             try:
                 total += int(size)
             except (TypeError, ValueError):
-                return {"state": "ready", "images": images, "size_bytes": None}
-        return {"state": "ready", "images": images, "size_bytes": total}
-    if docker and _labelled(docker):
-        return {"state": "stale", "images": images, "size_bytes": None}
-    return {"state": "none", "images": images, "size_bytes": None}
+                return dict(out, state="ready")
+        return dict(out, state="ready", size_bytes=total)
+    if docker and set(_labelled(docker, "klassify.sandbox.ca=" + fp)) - set(names.values()):
+        return dict(out, state="stale")
+    return out
 
 
 def _state_path(data_dir):
@@ -145,7 +179,7 @@ class Prepare:
     def __init__(self, docker, engine_dir, data_dir, tag, on_change=None):
         self.docker, self.engine_dir, self.data_dir, self.tag = docker, engine_dir, data_dir, tag
         self.on_change = on_change
-        self.names = image_names(tag)
+        self.names = names_for(data_dir, tag)  # None until the ca step has made the CA
         self._lock = threading.Lock()
         self._snap = self._fresh()
         self._thread = None
@@ -278,7 +312,7 @@ class Prepare:
 
     def _steps(self):
         sb = os.path.join(self.engine_dir, "sandbox")
-        n = self.names
+        shared = image_names(self.tag, "")  # only the CA-free names, until the CA exists
         root = os.path.join(self.data_dir, "sandbox")
         os.makedirs(root, exist_ok=True)
 
@@ -289,9 +323,14 @@ class Prepare:
             self._emit(step=i, step_name=STEPS[i - 1])
 
         step(1)
-        self._build([], os.path.join(sb, "net", "Dockerfile"), os.path.join(sb, "net"), n["fakenet"])
+        self._build([], os.path.join(sb, "net", "Dockerfile"), os.path.join(sb, "net"), shared["fakenet"])
         step(2)
-        self._ca(n["fakenet"], root)
+        self._ca(shared["fakenet"], root)
+        fp, n = install_ca(self.data_dir), names_for(self.data_dir, self.tag)
+        if n is None:
+            raise _Failed("other", "the sandbox CA was not found after it was made")
+        with self._lock:
+            self.names = n
         step(3)
         self._build([], os.path.join(sb, "image", "Dockerfile"), sb, n["base"])
         step(4)
@@ -299,17 +338,17 @@ class Prepare:
         shutil.rmtree(ca_build, ignore_errors=True)
         os.makedirs(ca_build)
         shutil.copyfile(os.path.join(root, "ca", "sandbox-ca.crt"), os.path.join(ca_build, "sandbox-ca.crt"))
-        ca_label = ["klassify.sandbox.ca=" + (ca_fingerprint(os.path.join(root, "ca", "sandbox-ca.crt")) or "")]
+        ca_label = ["klassify.sandbox.ca=" + fp]
         self._build(["--build-arg", "BASE=" + n["base"]], os.path.join(sb, "image", "ca", "Dockerfile"),
                     ca_build, n["sandbox"], ca_label)
         step(5)
         self._build(["--build-arg", "BASE=" + n["sandbox"]], os.path.join(sb, "image", "office", "Dockerfile"),
                     sb, n["office"], ca_label)
-        self._remove_old()
+        self._remove_old(fp)
 
     def _ca(self, fakenet, root):
         cadir = os.path.join(root, "ca")
-        crt, key = os.path.join(cadir, "sandbox-ca.crt"), os.path.join(cadir, "sandbox-ca.key")
+        crt, key = _ca_paths(self.data_dir)
         if os.path.isfile(crt) and os.path.isfile(key):
             os.chmod(cadir, 0o700)
             return
@@ -339,11 +378,18 @@ class Prepare:
         _write_atomic(key, key_text + "\n", 0o600, exclusive=True)  # key first: a crash leaves one half, which regenerates both
         _write_atomic(crt, crt_text + "\n", 0o644)
 
-    def _remove_old(self):
+    def _remove_old(self, fp):
+        """Untag what this install no longer uses, and nothing of another install's: its own CA-bearing images (its CA
+        label) under another tag, and CA-free images of another source tag. An image a container uses is refused by
+        docker; the error is ignored."""
         keep = set(self.names.values())
+        free_repos = {self.names[k].rpartition(":")[0] for k in CA_FREE}
+        old = [name for name in _labelled(self.docker, "klassify.sandbox.ca=" + fp) if name not in keep]
         for name in _labelled(self.docker):
-            if name in keep or "<none>" in name:
-                continue
+            repo, _, tag = name.rpartition(":")
+            if repo in free_repos and tag != self.tag and name not in old:
+                old.append(name)
+        for name in old:
             with self._lock:
                 if self._cancel:
                     raise _Cancelled()

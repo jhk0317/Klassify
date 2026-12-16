@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import stat
@@ -11,6 +12,9 @@ from tests import fake_docker
 
 TAG = "abcdef123456"
 ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+FP = hashlib.sha256(fake_docker.PEM_CERT.encode()).hexdigest()[:16]  # the CA a prepare on the fake writes
+OTHER_CERT = "-----BEGIN CERTIFICATE-----\nYW5vdGhlci1pbnN0YWxs\n-----END CERTIFICATE-----\n"
+OTHER_FP = hashlib.sha256(OTHER_CERT.encode()).hexdigest()[:16]
 
 
 class Base(unittest.TestCase):
@@ -22,7 +26,17 @@ class Base(unittest.TestCase):
         os.makedirs(self.bin)
         os.makedirs(self.data)
         self.calls = os.path.join(self.tmp.name, "calls.jsonl")
-        self.names = si.image_names(TAG)
+        self.names = si.image_names(TAG, FP)
+
+    def ca(self, data=None, crt=fake_docker.PEM_CERT):
+        """The CA a finished prepare leaves in a data dir (a fake key and cert)."""
+        cadir = os.path.join(data or self.data, "sandbox", "ca")
+        os.makedirs(cadir, mode=0o700, exist_ok=True)
+        with open(os.path.join(cadir, "sandbox-ca.crt"), "w") as f:
+            f.write(crt)
+        with open(os.path.join(cadir, "sandbox-ca.key"), "w") as f:
+            f.write(fake_docker.PEM_KEY)
+        os.chmod(os.path.join(cadir, "sandbox-ca.key"), 0o600)
 
     def docker(self, **state):
         state.setdefault("calls_file", self.calls)
@@ -34,11 +48,11 @@ class Base(unittest.TestCase):
         with open(self.calls) as f:
             return [json.loads(l) for l in f if l.strip()]
 
-    def prepare(self, docker, tag=TAG, on_change=None):
-        return si.Prepare(docker, ENGINE, self.data, tag, on_change=on_change)
+    def prepare(self, docker, tag=TAG, on_change=None, data=None):
+        return si.Prepare(docker, ENGINE, data or self.data, tag, on_change=on_change)
 
-    def run_to_end(self, docker, tag=TAG):
-        p = self.prepare(docker, tag)
+    def run_to_end(self, docker, tag=TAG, data=None):
+        p = self.prepare(docker, tag, data=data)
         p.start()
         p.join(20)
         return p, p.snapshot()
@@ -55,26 +69,54 @@ class Base(unittest.TestCase):
 
 class NamesAndStatus(Base):
     def test_names(self):
+        """fakenet and base hold no CA and are shared by tag; sandbox and office carry the install's CA in their tag."""
         self.assertEqual(self.names, {
             "fakenet": "klassify-fakenet:" + TAG, "base": "klassify-sandbox-base:" + TAG,
-            "sandbox": "klassify-sandbox:" + TAG, "office": "klassify-sandbox-office:" + TAG})
+            "sandbox": "klassify-sandbox:%s-%s" % (TAG, FP), "office": "klassify-sandbox-office:%s-%s" % (TAG, FP)})
+
+    def test_names_for_needs_the_whole_ca(self):
+        self.assertIsNone(si.names_for(self.data, TAG))  # no CA yet: the CA-bearing images cannot be named
+        self.ca()
+        self.assertEqual(si.names_for(self.data, TAG), self.names)
+        os.remove(os.path.join(self.data, "sandbox", "ca", "sandbox-ca.key"))
+        self.assertIsNone(si.names_for(self.data, TAG))  # a lone half is no CA: prepare makes both again
+        other = os.path.join(self.tmp.name, "other")
+        self.ca(other, OTHER_CERT)
+        self.assertEqual(si.names_for(other, TAG), si.image_names(TAG, OTHER_FP))
+
+    def mine(self, fp=FP):
+        """Image meta of a CA-bearing image built for the CA `fp`."""
+        return {"Labels": {"klassify.sandbox": "1", "klassify.sandbox.ca": fp}, "Size": 100}
 
     def test_status_ready_stale_none(self):
         d = self.docker()
-        self.assertEqual(si.status(d, TAG), {"state": "none", "images": {}, "size_bytes": None})
-        self.docker(images={"klassify-sandbox:old": "sha256:x"},
-                    image_meta={"klassify-sandbox:old": {"Labels": {"klassify.sandbox": "1"}}})
-        self.assertEqual(si.status(d, TAG)["state"], "stale")
         names = self.names
-        imgs = {n: "sha256:" + k for k, n in names.items()}
-        self.docker(images=imgs, image_meta={n: {"Size": 100} for n in names.values()})
-        s = si.status(d, TAG)
+        current = {n: "sha256:" + k for k, n in names.items()}
+        shared = {n: {"Labels": {"klassify.sandbox": "1"}, "Size": 100} for n in (names["fakenet"], names["base"])}
+        self.assertEqual(si.status(d, TAG, self.data),
+                         {"state": "none", "images": {}, "size_bytes": None, "names": None})
+        self.docker(images=current, image_meta=dict(shared, **{names["sandbox"]: self.mine(), names["office"]: self.mine()}))
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "none")  # no CA here: nothing can be ours
+        self.ca()
+        s = si.status(d, TAG, self.data)
         self.assertEqual(s["state"], "ready")
         self.assertEqual(s["size_bytes"], 200)  # office + fakenet; the rest is shared layers
         self.assertEqual(set(s["images"]), set(names.values()))
-        del imgs[names["office"]]
-        self.docker(images=imgs)
-        s = si.status(d, TAG)
+        self.assertEqual(s["names"], names)
+
+        # another install's images on the same daemon: not ours, so not stale either
+        other = si.image_names(TAG, OTHER_FP)
+        self.docker(images={other["sandbox"]: "sha256:o1", other["office"]: "sha256:o2"},
+                    image_meta={other["sandbox"]: self.mine(OTHER_FP), other["office"]: self.mine(OTHER_FP)})
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "none")
+        # this install's images from an older app: stale
+        self.docker(images={"klassify-sandbox:old1-" + FP: "sha256:x"},
+                    image_meta={"klassify-sandbox:old1-" + FP: self.mine()})
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "stale")
+        # some of the current ones gone: none, not stale (the app did not change)
+        del current[names["office"]]
+        self.docker(images=current, image_meta=dict(shared, **{names["sandbox"]: self.mine()}))
+        s = si.status(d, TAG, self.data)
         self.assertEqual((s["state"], s["size_bytes"]), ("none", None))
 
     def test_status_matches_the_ca(self):
@@ -83,17 +125,51 @@ class NamesAndStatus(Base):
         self.assertEqual(si.status(d, TAG, self.data)["state"], "ready")
         self.assertEqual(si.status(d, TAG, self.data)["size_bytes"], 2000000)
         builds = [a for a in self.argvs() if a[0] == "build"]
-        self.assertEqual(len([b for b in builds if any(x.startswith("klassify.sandbox.ca=") for x in b)]), 2)
+        self.assertEqual([b[b.index("-t") + 1] for b in builds if "klassify.sandbox.ca=" + FP in b],
+                         [self.names["sandbox"], self.names["office"]])
+
+        # the label stays a second guard: an image under our name that carries another CA is not ready
+        def relabel(st):
+            st["image_meta"][self.names["office"]]["Labels"]["klassify.sandbox.ca"] = OTHER_FP
+        fake_docker.edit(os.path.join(self.bin, "state.json"), relabel)
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "none")
+        self.run_to_end(d)
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "ready")
+
         crt = os.path.join(self.data, "sandbox", "ca", "sandbox-ca.crt")
         with open(crt, "a") as f:
             f.write("# changed\n")
-        self.assertEqual(si.status(d, TAG, self.data)["state"], "stale")
-        self.assertEqual(si.status(d, TAG)["state"], "ready")
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "none")  # a new CA: its images are not made yet
         os.remove(crt)
-        self.assertEqual(si.status(d, TAG, self.data)["state"], "stale")
+        self.assertEqual(si.status(d, TAG, self.data), {"state": "none", "images": {}, "size_bytes": None, "names": None})
 
     def test_status_docker_down_is_none(self):
-        self.assertEqual(si.status(self.docker(down=True), TAG)["state"], "none")
+        self.ca()
+        self.assertEqual(si.status(self.docker(down=True), TAG, self.data)["state"], "none")
+
+    def test_two_installs_on_one_daemon_keep_their_own_images(self):
+        """Install B (its own data dir, so its own CA) prepares on the daemon A uses: A's CA-bearing images are not
+        retagged or removed, so A stays ready and its sandboxes keep trusting A's CA. The CA-free layers are shared."""
+        d = self.docker()
+        a, b = self.data, os.path.join(self.tmp.name, "b")
+        os.makedirs(b)
+        _, snap = self.run_to_end(d, data=a)
+        self.assertEqual(snap["state"], "done")
+        ids_a = {n: self.state()["images"][n] for n in self.names.values()}
+        fake_docker.edit(os.path.join(self.bin, "state.json"),
+                         lambda st: st.update(run_stdout=fake_docker.PEM_KEY + OTHER_CERT))
+        _, snap = self.run_to_end(d, data=b)
+        self.assertEqual(snap["state"], "done")
+        names_b = si.image_names(TAG, OTHER_FP)
+        self.assertEqual(si.names_for(b, TAG), names_b)
+        self.assertEqual((names_b["fakenet"], names_b["base"]), (self.names["fakenet"], self.names["base"]))
+        self.assertNotEqual((names_b["sandbox"], names_b["office"]), (self.names["sandbox"], self.names["office"]))
+        st_a, st_b = si.status(d, TAG, a), si.status(d, TAG, b)
+        self.assertEqual((st_a["state"], st_b["state"]), ("ready", "ready"))
+        self.assertEqual({n: self.state()["images"][n] for n in self.names.values()}, ids_a)
+        labels = self.state()["image_meta"]
+        self.assertEqual(labels[self.names["sandbox"]]["Labels"]["klassify.sandbox.ca"], FP)
+        self.assertEqual(labels[names_b["sandbox"]]["Labels"]["klassify.sandbox.ca"], OTHER_FP)
 
 
 class PrepareTest(Base):
@@ -128,7 +204,7 @@ class PrepareTest(Base):
         self.assertEqual(os.listdir(ca), ["sandbox-ca.crt"])
         order = [a[0] for a in self.argvs() if a[0] in ("build", "run")]
         self.assertEqual(order, ["build", "run", "build", "build", "build"])
-        self.assertEqual(si.status(d, TAG)["state"], "ready")
+        self.assertEqual(si.status(d, TAG, self.data)["state"], "ready")
 
     def test_ca_made_once_key_0600(self):
         d = self.docker()
@@ -237,21 +313,32 @@ class PrepareTest(Base):
         self.assertEqual(len([a for a in self.argvs() if a[0] == "build"]), 4)
 
     def test_old_tags_removed_after_success_only(self):
-        old = {"klassify-sandbox:old1": "sha256:o1", "klassify-fakenet:old1": "sha256:o2"}
-        meta = {n: {"Labels": {"klassify.sandbox": "1"}} for n in old}
-        other = {"ubuntu:24.04": "sha256:u"}
-        d = self.docker(images=dict(old, **other), image_meta=meta,
+        """After a prepare that is done, only this install's older CA-bearing images (its CA label, another tag) and
+        the CA-free layers of another source tag go. Another install's CA-bearing images stay, whatever their tag."""
+        ca = lambda fp: {"Labels": {"klassify.sandbox": "1", "klassify.sandbox.ca": fp}}  # noqa: E731
+        free = {"Labels": {"klassify.sandbox": "1"}}
+        mine_old = {"klassify-sandbox:old1-" + FP: ca(FP), "klassify-sandbox-office:old1-" + FP: ca(FP),
+                    "klassify-sandbox:old0": ca(FP)}  # the last one: this install's, named before the CA was in the tag
+        free_old = {"klassify-fakenet:old1": free, "klassify-sandbox-base:old1": free}
+        others = {"klassify-sandbox:%s-%s" % (TAG, OTHER_FP): ca(OTHER_FP),
+                  "klassify-sandbox-office:old1-" + OTHER_FP: ca(OTHER_FP), "klassify-sandbox:old0b": ca(OTHER_FP)}
+        meta = dict(mine_old, **free_old, **others)
+        images = dict({n: "sha256:" + n for n in meta}, **{"ubuntu:24.04": "sha256:u"})
+        d = self.docker(images=images, image_meta=meta,
                         build_log="no space left on device\n", build_exit={self.names["office"]: 1})
         _, snap = self.run_to_end(d)
         self.assertEqual(snap["state"], "failed")
-        self.assertTrue(set(old) <= set(self.state()["images"]))
-        d = self.docker(images=dict(old, **other), image_meta=meta)
+        self.assertTrue(set(images) <= set(self.state()["images"]))  # a failed prepare removes nothing
+        d = self.docker(images=images, image_meta=meta)
         _, snap = self.run_to_end(d)
         self.assertEqual(snap["state"], "done")
         left = set(self.state()["images"])
-        self.assertFalse(set(old) & left)
+        self.assertFalse((set(mine_old) | set(free_old)) & left)
+        self.assertTrue(set(others) <= left)
         self.assertIn("ubuntu:24.04", left)
         self.assertTrue(set(self.names.values()) <= left)
+        removed = [a[2] for a in self.argvs() if a[:2] == ["image", "rm"]]
+        self.assertEqual(sorted(removed), sorted(set(mine_old) | set(free_old)))
 
     def test_docker_none_fails_with_reason_docker(self):
         p = self.prepare(None)

@@ -58,7 +58,6 @@ class SandboxManager:
         self.owner = owner_for(self.data_dir)
         self.source_hash = seed.sandbox_source_hash()
         self.tag = self.source_hash[:12]
-        self.names = sandbox_images.image_names(self.tag)
         self._lock = threading.RLock()
         self._observe_lock = threading.Lock()  # one detection at a time
         self._halt = threading.Event()
@@ -121,6 +120,11 @@ class SandboxManager:
                     traceback.print_exc(file=sys.stderr)
 
     # --- what the routes and the batch runner ask -------------------------------------------------------------------
+    @property
+    def names(self):
+        """This install's four image names (sandbox_images.names_for), None before its CA exists."""
+        return sandbox_images.names_for(self.data_dir, self.tag)
+
     @property
     def executor(self):
         with self._lock:
@@ -302,7 +306,7 @@ class SandboxManager:
 
     def _refresh_images(self, docker):
         st = sandbox_images.status(docker, self.tag, self.data_dir)
-        st["built_at"] = _created(docker, self.names["sandbox"]) if st["state"] == "ready" else None
+        st["built_at"] = _created(docker, st["names"]["sandbox"]) if st["state"] == "ready" else None
         with self._lock:
             self._img, self._img_at = st, time.monotonic()
 
@@ -369,7 +373,7 @@ class SandboxManager:
                 or self._img is None or self._img["state"] != "ready" or self._building_locked()):
             return None
         ex = Executor(self.python, self.engine_dir, self.data_dir, self._docker, self.owner,
-                      sandbox_docker.max_sessions(self._det.get("mem_bytes")), self.names)
+                      sandbox_docker.max_sessions(self._det.get("mem_bytes")), self._img["names"])  # the ones found ready
         self._pending = ex
         self._exec_state, self._exec_reason = "starting", None
         return ex, self._deaths > 0

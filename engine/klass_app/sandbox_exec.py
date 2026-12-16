@@ -52,7 +52,7 @@ class Executor:
     def __init__(self, python, engine_dir, data_dir, docker, owner, max_sessions, images):
         self.python, self.engine_dir, self.data_dir = python, engine_dir, data_dir
         self.docker, self.owner, self.max_sessions = docker, owner, int(max_sessions)
-        self.images = dict(images)  # needs "sandbox", "office" and "fakenet" (image_names(tag) has them)
+        self.images = dict(images)  # needs "sandbox", "office" and "fakenet": sandbox_images.names_for gives them
         self.url = None
         self.secret = None
         self.client = None

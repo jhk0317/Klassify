@@ -6,9 +6,10 @@ Skipped unless KLASS_DOCKER_LIVE=1 and DOCKER_CONTEXT names a context, so it nev
 happens to use. The engine hands docker only PATH, HOME and DOCKER_* (sandbox_docker.docker_env), so DOCKER_CONTEXT
 reaches every docker call: the manager's, the build's and the executor's.
 
-It builds the four klassify-*:<tag> images (about 1.5 GB, a few minutes uncached) on that daemon and leaves them for
-the next run's cache hit. It uses its own temp data dir, so its own CA and owner label, and leaves no container or
-network of that owner.
+It builds the four klassify-* images (about 1.5 GB, a few minutes uncached) on that daemon. It uses its own temp data
+dir, so its own CA and owner label. It leaves no container or network of that owner, and removes the two images that
+carry its CA (klassify-sandbox and klassify-sandbox-office, tagged <tag>-<its CA fingerprint>); the CA-free layers
+(klassify-fakenet and klassify-sandbox-base, tagged <tag>) stay for the next run's cache hit.
 """
 import os
 import shutil
@@ -53,6 +54,7 @@ class LiveDockerTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.data, True)
         self.ctx = build_context(self.data, seed_path(), workers=False)
         self.addCleanup(self.ctx.close)
+        self.addCleanup(self.remove_own_images)  # after the sweep: no container of this owner uses them any more
         self.addCleanup(self.sweep)  # runs after every manager is stopped, failure or not
         self.manager = self.ctx.sandbox
         self.addCleanup(self.manager.stop)
@@ -80,6 +82,18 @@ class LiveDockerTest(unittest.TestCase):
             self.run_docker("rm", "-f", *containers)
         if networks:
             self.run_docker("network", "rm", *networks)
+
+    def remove_own_images(self):
+        """The images built for this test's CA (its label); another install's and the shared CA-free ones stay."""
+        fp = sandbox_images.install_ca(self.data)
+        if fp is None:  # the prepare never made the CA
+            return
+        p = self.run_docker("image", "ls", "--filter", "label=klassify.sandbox=1", "--filter",
+                            "label=klassify.sandbox.ca=" + fp, "--format", "{{.Repository}}:{{.Tag}}")
+        names = [n for n in p.stdout.split() if "<none>" not in n]
+        if names:
+            rm = self.run_docker("image", "rm", *names, timeout=120)
+            say("removed this CA's images %s: %s" % (names, "ok" if rm.returncode == 0 else rm.stderr.strip()))
 
     def assert_clean(self, when):
         """Within CLEAN_WITHIN s no container or network carries this owner's label."""
@@ -123,12 +137,21 @@ class LiveDockerTest(unittest.TestCase):
         self.assertTrue(ready.wait(READY_WITHIN), "the executor did not become ready: %s" % m.status()["executor"])
         self.assertTrue(m.ready())
         record = m.record()
-        names = sandbox_images.image_names(m.tag)
+        fp = sandbox_images.install_ca(self.data)
+        names = m.names
+        self.assertEqual(names, sandbox_images.image_names(m.tag, fp))
+        self.assertEqual((names["fakenet"], names["base"]), ("klassify-fakenet:" + m.tag, "klassify-sandbox-base:" + m.tag))
+        self.assertEqual((names["sandbox"], names["office"]), ("klassify-sandbox:%s-%s" % (m.tag, fp),
+                                                               "klassify-sandbox-office:%s-%s" % (m.tag, fp)))
+        say("images %s" % sorted(names.values()))
         self.assertEqual(set(record["images"]), set(names.values()))
         self.assertEqual(record["source_hash"], seed.sandbox_source_hash())
-        for name in names.values():
+        for key, name in names.items():
             p = self.run_docker("image", "inspect", "--format", '{{index .Config.Labels "klassify.sandbox"}}', name)
             self.assertEqual((p.returncode, p.stdout.strip()), (0, "1"), name + p.stderr)
+            p = self.run_docker("image", "inspect", "--format", '{{index .Config.Labels "klassify.sandbox.ca"}}', name)
+            got = p.stdout.strip().replace("<no value>", "")  # a label a CA-free image lacks prints empty
+            self.assertEqual(got, "" if key in sandbox_images.CA_FREE else fp, name)
         self.assertEqual(m.status()["image"]["state"], "ready")
 
         # 2. one UE attack arm through bench.jobs.execute: run_shell `echo klass`, then the answer
