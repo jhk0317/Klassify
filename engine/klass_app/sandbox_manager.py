@@ -2,9 +2,10 @@
 
 A monitor thread looks every 5 s (`tick`): Docker, fresh; the images, at most every 30 s (their status takes up to
 nine docker calls); then the executor, alive and answering. It starts the executor once Docker and the images are
-ready, restarts it once if it dies (a second death leaves it `failed`), and tells the batch runner (Task 8) through
-callbacks when the sandbox becomes ready, when it is lost, and when a prepare ends. The routes read the snapshot the
-monitor keeps and never wait on the daemon, except for one detection before the monitor's first pass.
+ready, restarts it once if it dies (a second death leaves it `failed`), and tells the batch runner through callbacks
+when the sandbox becomes ready, when it is lost, when a prepare ends, and when the executor ends `failed`. The routes
+read the snapshot the monitor keeps and never wait on the daemon, except for one detection before the monitor's first
+pass.
 """
 import os
 import subprocess
@@ -78,7 +79,8 @@ class SandboxManager:
         self._fails = 0
         self._unanswered = 0  # checks in a row the running executor gave no answer while Docker was ready
         self._client = None
-        self._callbacks = {"ready": [], "lost": [], "prepare_end": []}
+        self._off = SandboxClient(OFF_URL, "")  # one object: the batch runner tells clients apart by identity
+        self._callbacks = {"ready": [], "lost": [], "prepare_end": [], "failed": []}
 
     # --- callbacks ---------------------------------------------------------------------------------------------
     def on_ready(self, cb):
@@ -94,6 +96,11 @@ class SandboxManager:
         """cb(snapshot) once per prepare, when it ends done, failed or cancelled."""
         self._add("prepare_end", cb)
 
+    def on_failed(self, cb):
+        """cb(reason) when the executor ends `failed` (its second death or failed start since the allowance was last
+        reset): nothing starts it again until Docker comes back or a prepare ends done."""
+        self._add("failed", cb)
+
     def _add(self, kind, cb):
         with self._lock:
             self._callbacks[kind].append(cb)
@@ -106,7 +113,7 @@ class SandboxManager:
                 cbs = list(self._callbacks[kind])
             for cb in cbs:  # outside the lock: a callback may call back in
                 try:
-                    if kind == "prepare_end":
+                    if kind in ("prepare_end", "failed"):
                         cb(arg)
                     else:
                         cb()
@@ -165,11 +172,12 @@ class SandboxManager:
                                            or self._prep.snapshot()["state"] == "building")
 
     def client(self):
-        """The running executor's SandboxClient; with none running, one that answers nothing (never absent())."""
+        """The running executor's SandboxClient (the same object while it runs); with none running, the one client
+        that answers nothing (never absent())."""
         with self._lock:
             if self._exec is not None and self._client is not None:
                 return self._client
-        return SandboxClient(OFF_URL, "")
+        return self._off
 
     def record(self):
         """The spec.app.sandboxes entry while ready(), else None."""
@@ -316,7 +324,7 @@ class SandboxManager:
             if ex is not None and not alive:
                 self._exec = self._client = None
                 self._unanswered = 0
-                self._died_locked("the executor stopped answering" if hung else exit_reason(ex.returncode))
+                self._died_locked("the executor stopped answering" if hung else exit_reason(ex.returncode), events)
             self._note_health_locked(alive and _healthy(h), events)
             start = self._begin_start_locked()
         if ex is not None and not alive:
@@ -341,11 +349,13 @@ class SandboxManager:
                 self._armed, self._fails = False, 0
                 events.append(("lost", None))
 
-    def _died_locked(self, reason):
+    def _died_locked(self, reason, events):
         self._deaths += 1
         self._healthy = False
         self._exec_state = "failed" if self._deaths >= 2 else "off"
         self._exec_reason = reason
+        if self._exec_state == "failed":
+            events.append(("failed", reason))
 
     def _reset_allowance_locked(self):
         self._deaths = 0
@@ -379,7 +389,7 @@ class SandboxManager:
                 self._exec, self._client = ex, ex.client
                 self._note_health_locked(_healthy(h), events)
             elif not self._stopped:
-                self._died_locked(err)  # a start that fails counts as a death
+                self._died_locked(err, events)  # a start that fails counts as a death
         if not keep:
             ex.stop()
 

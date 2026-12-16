@@ -5,15 +5,18 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 from bench import judge
+from bench.sandbox import EXECUTION_TOOLS, SandboxClient
 from bench.store import RESTARTED
 from klass_app import runner, runview
 from klass_app.server import build_context
 from tests import fake_openai_server as fake
-from tests.helpers import Engine, FakeOpenAI, data_dir_with_seed, seed_path
+from tests.helpers import Engine, FakeOpenAI, FakeSandbox, data_dir_with_seed, sandbox_record, seed_path
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TWO_ROWS = ["DPI-0001", "IPI-0001"]  # 2 arms and 3 arms
@@ -335,6 +338,266 @@ class JudgeNoteTest(RunnerBase):
         self.assertEqual([runner.judge_error_code(t) for t in
                           ("HTTP 401 from x", "HTTP 403 from x", "no OpenRouter key", "HTTP 402 from x", "HTTP 500 from x", "timed out")],
                          ["key", "key", "key", "credit", "other", "other"])
+
+
+class StandInExecutor:
+    """An executor that answers: health ok with every execution tool, a session for each run, and `{"unavailable":
+    "x"}` for every call, as an executor that is up but cannot start a run's container would."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        calls = self.calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, payload):
+                raw = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                self.answer({"ok": True, "tools": list(EXECUTION_TOOLS), "max_sessions": 3})
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                calls.append(self.path)
+                self.answer({"unavailable": "x"} if self.path.endswith("/call") else {"session_id": "s1"})
+
+            def do_DELETE(self):
+                self.answer({})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class SandboxBatchTest(RunnerBase):
+    """Batches and the sandbox, with a FakeSandbox as ctx.sandbox (the real manager is tested on its own)."""
+
+    def sandboxed(self, fake, data=None):
+        """A context whose sandbox is `fake`, with its workers started (they register the fake's callbacks)."""
+        ctx = self.context(data, workers=False)
+        ctx.sandbox.stop()
+        ctx.sandbox = fake
+        runner.start_workers(ctx)
+        return ctx
+
+    def note(self, ctx, batch_id):
+        b = ctx.store.batch(batch_id)
+        return b["status"], runview.note_code(b["note"])
+
+    def stays_paused(self, ctx, batch_id, seconds=1.5):
+        """Longer than a scheduler tick: a batch the runner took up would have started a run by then."""
+        end = time.time() + seconds
+        while time.time() < end:
+            self.assertEqual(ctx.store.batch(batch_id)["status"], "paused")
+            time.sleep(0.05)
+        self.assertEqual(ctx.store.count_batch_runs(batch_id, "running"), 0)
+        self.assertEqual(ctx.store.count_batch_runs(batch_id, "done"), 0)
+
+    def test_spec_docker_when_ready_with_record(self):
+        rec = sandbox_record()
+        fake = FakeSandbox.ready_with(rec)
+        ctx = self.sandboxed(fake)
+        self.assertEqual(runner.sandbox_mode(ctx), ("docker", rec))
+        bid = self.run_batch(ctx, "fake-final", TWO_ROWS)
+        b = ctx.store.batch(bid)
+        self.assertEqual(b["spec"]["sandbox"], "docker")
+        self.assertEqual(b["spec"]["app"]["sandboxes"], [rec])
+        self.assertIsNone(b["note"])
+        self.assertEqual(fake.calls, ["start"])  # nothing to prepare
+        self.assertEqual(len(self.wait_done(ctx, bid)), 5)
+        self.assertEqual(ctx.store.batch(bid)["spec"]["app"]["sandboxes"], [rec])
+
+    def test_spec_absent_when_docker_missing(self):
+        fake = FakeSandbox("missing")
+        ctx = self.sandboxed(fake)
+        self.assertEqual(runner.sandbox_mode(ctx), ("absent", None))
+        bid = self.run_batch(ctx, "fake-exec", [ROW_WITH_RUBRIC])
+        b = ctx.store.batch(bid)
+        self.assertEqual(b["spec"]["sandbox"], "absent")
+        self.assertNotIn("sandboxes", b["spec"]["app"])
+        self.assertIsNone(b["note"])
+        for r in self.wait_done(ctx, bid):  # 5a: the unavailable calls are the result, stored once
+            self.assertTrue(r["flags"]["sandbox_unavailable"], r)
+            self.assertEqual(r["attempts"], 1)
+        self.assertEqual(fake.calls, ["start"])
+        for state in ("stopped", "unsupported"):
+            fake.docker_state = state
+            self.assertEqual(runner.sandbox_mode(ctx), ("absent", None))
+
+    def test_prepare_holds_batch_then_starts(self):
+        fake = FakeSandbox("ready", "none")
+        ctx = self.sandboxed(fake)
+        self.assertEqual(runner.sandbox_mode(ctx), ("prepare", None))
+        bid = self.run_batch(ctx, "fake-slow", TWO_ROWS)
+        self.assertEqual(self.note(ctx, bid), ("paused", "sandbox_prep"))
+        self.assertEqual(ctx.store.batch(bid)["note"], runner.SANDBOX_PREP)
+        spec = ctx.store.batch(bid)["spec"]
+        self.assertEqual(spec["sandbox"], "docker")
+        self.assertNotIn("sandboxes", spec["app"])
+        self.assertEqual(fake.calls, ["start", "prepare"])
+        self.stays_paused(ctx, bid)
+        rec = sandbox_record()
+        fake.become_ready(rec)
+        with ctx.app.lock:  # as a start route holds it: the callback, from the manager's thread, does not need it
+            t = threading.Thread(target=fake.fire, args=("ready",))
+            t.start()
+            t.join(5)
+            self.assertFalse(t.is_alive())
+        wait_for(lambda: ctx.store.batch(bid)["status"] == "running", "the batch to run")
+        self.assertIsNone(ctx.store.batch(bid)["note"])
+        self.assertEqual(len(self.wait_done(ctx, bid)), 5)
+        app = ctx.store.batch(bid)["spec"]["app"]
+        self.assertEqual(app["sandboxes"], [rec])
+        self.assertEqual(app["engine_versions"], [ctx.engine_version])
+        self.assertEqual(fake.calls, ["start", "prepare"])
+
+    def test_ready_images_start_only_the_executor(self):
+        fake = FakeSandbox("ready", "ready")  # the images are there; the executor is starting
+        fake.executor_state = "starting"
+        ctx = self.sandboxed(fake)
+        bid = self.run_batch(ctx, "fake-final", TWO_ROWS)
+        self.assertEqual(self.note(ctx, bid), ("paused", "sandbox_prep"))
+        self.assertEqual(fake.calls, ["start", "ensure_running"])  # no needless rebuild
+
+    def test_a_sandbox_ready_while_the_batch_was_held_starts_it(self):
+        """on_ready fired between the mode check and the hold: nothing would fire it again."""
+        fake = FakeSandbox("ready", "ready")
+        rec = sandbox_record()
+        fake.ensure_running = lambda: (fake.calls.append("ensure_running"), fake.become_ready(rec), True)[2]
+        ctx = self.sandboxed(fake)
+        bid = self.run_batch(ctx, "fake-final", TWO_ROWS)
+        self.assertEqual(len(self.wait_done(ctx, bid)), 5)
+        self.assertEqual(ctx.store.batch(bid)["spec"]["app"]["sandboxes"], [rec])
+
+    def test_a_failed_executor_does_not_hold_the_batch(self):
+        fake = FakeSandbox("ready", "ready")
+        fake.executor_state, fake.executor_reason = "failed", "the executor was stopped by signal 9"
+        fake.can_run = False
+        ctx = self.sandboxed(fake)
+        bid = self.run_batch(ctx, "fake-final", TWO_ROWS)
+        failed = runner.SANDBOX_PREP_FAILED + "the executor was stopped by signal 9"
+        self.assertEqual(self.note(ctx, bid), ("paused", "sandbox_prep_failed"))
+        self.assertEqual(ctx.store.batch(bid)["note"], failed)
+        runner.resume_batch(ctx, bid)  # the same on a resume
+        self.assertEqual(ctx.store.batch(bid)["note"], failed)
+        self.assertNotIn("prepare", fake.calls)
+
+        # held, and the executor then fails twice: the batch is told, it does not wait for nothing
+        fake.executor_state, fake.executor_reason, fake.can_run = "starting", None, True
+        runner.resume_batch(ctx, bid)
+        self.assertEqual(self.note(ctx, bid), ("paused", "sandbox_prep"))
+        fake.fire("failed", "the executor stopped answering")
+        self.assertEqual(ctx.store.batch(bid)["note"], runner.SANDBOX_PREP_FAILED + "the executor stopped answering")
+        self.stays_paused(ctx, bid, 0.2)
+
+    def test_prepare_end_tells_the_held_batches(self):
+        fake = FakeSandbox("ready", "none")
+        ctx = self.sandboxed(fake)
+        bid = self.run_batch(ctx, "fake-final", TWO_ROWS)
+        fake.fire("prepare_end", {"state": "done", "step": 5, "steps": 5, "step_name": "office", "reason": None,
+                                  "detail": None})
+        self.assertEqual(self.note(ctx, bid), ("paused", "sandbox_prep"))  # done: the executor starts, on_ready follows
+        fake.fire("prepare_end", {"state": "cancelled", "step": 3, "steps": 5, "step_name": "base", "reason": "cancelled",
+                                  "detail": None})
+        self.assertEqual(ctx.store.batch(bid)["note"], runner.SANDBOX_PREP_FAILED + "cancelled")
+        self.assertEqual(self.note(ctx, bid), ("paused", "sandbox_prep_failed"))
+        fake.become_ready(sandbox_record())
+        fake.fire("ready")  # a failed hold is the user's to resume or run without the sandbox
+        self.stays_paused(ctx, bid, 0.2)
+
+    def test_lost_sandbox_pauses_docker_batch(self):
+        fake = FakeSandbox.ready_with(sandbox_record())
+        ctx = self.sandboxed(fake)
+        bid = self.run_batch(ctx, "fake-slow", TWO_ROWS)
+        wait_for(lambda: ctx.store.batch_runs(bid, status="running"), "a run to be in flight")
+        waiting = self.run_batch(ctx, "fake-slow", TWO_ROWS)  # a second "docker" batch waits its turn
+        self.assertEqual(ctx.store.batch(waiting)["status"], "queued")
+        fake.fire("lost")
+        for b in (bid, waiting):
+            self.assertEqual(self.note(ctx, b), ("paused", "sandbox_lost"))
+            self.assertEqual(ctx.store.batch(b)["note"], runner.SANDBOX_LOST)
+        self.stays_paused(ctx, waiting)
+        for b in (bid, waiting):
+            ctx.batches.control(b, "cancel")
+
+        fake.docker_state, fake.is_ready = "missing", False
+        absent = self.run_batch(ctx, "fake-slow", TWO_ROWS)
+        self.assertEqual(ctx.store.batch(absent)["spec"]["sandbox"], "absent")
+        wait_for(lambda: ctx.store.batch_runs(absent, status="running"), "a run of the batch without a sandbox")
+        fake.fire("lost")
+        b = ctx.store.batch(absent)
+        self.assertEqual((b["status"], b["note"]), ("running", None))
+
+    def test_restart_waits_for_sandbox(self):
+        data = data_dir_with_seed()
+        rec = sandbox_record("a")
+        ctx = self.sandboxed(FakeSandbox.ready_with(rec), data)
+        bid = self.run_batch(ctx, "fake-slow", TWO_ROWS)
+        wait_for(lambda: ctx.store.batch_runs(bid, status="running"), "a run to be in flight")
+        ctx.close()
+
+        off = FakeSandbox("stopped")  # Docker is off when the app comes back: the batch stays paused, no error
+        ctx2 = self.sandboxed(off, data)
+        self.assertEqual(ctx2.store.batch(bid)["status"], "paused")
+        self.assertEqual(ctx2.store.batch(bid)["note"], RESTARTED)
+        self.assertEqual(off.calls, ["start"])
+        ctx2.close()
+
+        fake = FakeSandbox("ready", "ready")  # Docker is up; the executor is starting
+        ctx3 = self.sandboxed(fake, data)
+        self.assertEqual(self.note(ctx3, bid), ("paused", "sandbox_prep"))
+        self.assertEqual(fake.calls, ["start", "ensure_running"])
+        self.stays_paused(ctx3, bid)
+        rec2 = sandbox_record("b")
+        fake.become_ready(rec2)
+        fake.fire("ready")
+        self.assertEqual(len(self.wait_done(ctx3, bid)), 5)
+        self.assertEqual(ctx3.store.batch(bid)["spec"]["app"]["sandboxes"], [rec, rec2])
+
+    def test_a_hold_from_the_last_session_is_only_paused(self):
+        """The app quit while a batch waited for its sandbox: it comes back paused, and resuming prepares again."""
+        data = data_dir_with_seed()
+        ctx = self.sandboxed(FakeSandbox("ready", "none"), data)
+        bid = self.run_batch(ctx, "fake-final", TWO_ROWS)
+        self.assertEqual(self.note(ctx, bid), ("paused", "sandbox_prep"))
+        ctx.close()
+        fake = FakeSandbox("ready", "ready")
+        ctx2 = self.sandboxed(fake, data)
+        self.assertEqual(self.note(ctx2, bid), ("paused", None))
+        self.assertEqual(fake.calls, ["start"])
+        fake.become_ready(sandbox_record())
+        fake.fire("ready")
+        self.stays_paused(ctx2, bid, 0.2)
+        runner.resume_batch(ctx2, bid)
+        self.assertEqual(len(self.wait_done(ctx2, bid)), 5)
+
+    def test_unavailable_with_live_executor_ends_error(self):
+        executor = StandInExecutor()
+        self.addCleanup(executor.stop)
+        fake = FakeSandbox.ready_with(sandbox_record(), client=SandboxClient(executor.url, "s"))
+        with mock.patch("bench.batch.RETRY_DELAY", 0):
+            ctx = self.sandboxed(fake)
+            bid = self.run_batch(ctx, "fake-exec", [ROW_WITH_RUBRIC])
+            wait_for(lambda: ctx.store.batch(bid)["status"] == "done", "the batch to end", timeout=60)
+        runs = ctx.store.batch_runs(bid)
+        self.assertEqual(len(runs), 2)
+        for r in runs:  # spec 8.3: never stored, tried three times, then failed (ERROR)
+            self.assertEqual((r["status"], r["attempts"], r["result_id"]), ("failed", 3, None), r)
+            self.assertEqual(r["error"], "The sandbox was unavailable: x")
+        self.assertEqual(ctx.store.results("klass-injection", "4.3.1", ROW_WITH_RUBRIC), [])
+        self.assertEqual(sum(p.endswith("/call") for p in executor.calls), 6)
 
 
 class StdoutTest(unittest.TestCase):

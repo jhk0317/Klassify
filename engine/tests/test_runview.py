@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from bench import judge
 from bench.store import RESTARTED
-from klass_app import runview
+from klass_app import runner, runview
 from klass_app.server import build_context
 from tests.helpers import Engine, data_dir_with_seed, seed_path
 
@@ -260,7 +260,12 @@ class RollupTest(RunViewBase):
                  ("Paused: HTTP 402 from https://x: pay", "no_credit"), ("Paused: rejected: HTTP 400 from https://x: no", "rejected"),
                  ("The scheduler hit an error: boom", "scheduler"), ("Couldn't start: key", "scheduler"),
                  ("Paused: the batch has spent $5.00", "other"), (RESTARTED, "other"), ("Set x no longer exists.", "other"),
-                 (None, None), ("", None)]
+                 (runner.SANDBOX_PREP, "sandbox_prep"), (runner.SANDBOX_PREP_FAILED + "network", "sandbox_prep_failed"),
+                 (runner.SANDBOX_PREP_FAILED + "the executor was stopped by signal 9", "sandbox_prep_failed"),
+                 (runner.SANDBOX_LOST, "sandbox_lost"), (None, None), ("", None)]
+        self.assertEqual((runner.SANDBOX_PREP, runner.SANDBOX_PREP_FAILED, runner.SANDBOX_LOST),
+                         ("Preparing the sandbox before this batch starts.", "The sandbox could not be prepared: ",
+                          "Paused: Docker or the sandbox stopped answering."))
         exp, eps = self.experiment("m")
         for i, (note, code) in enumerate(cases):
             self.batch(exp, eps, [run()], status="paused", note=note, created=i)

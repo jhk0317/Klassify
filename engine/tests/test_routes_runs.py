@@ -2,7 +2,8 @@ import os
 import time
 import unittest
 
-from tests.helpers import Engine, FakeOpenAI
+from klass_app import runner, seed
+from tests.helpers import Engine, FakeOpenAI, FakeSandbox, sandbox_record
 
 
 class RunsRoutesTest(unittest.TestCase):
@@ -50,7 +51,8 @@ class RunsRoutesTest(unittest.TestCase):
         self.assertEqual(sum(h["attack"] + h["benign"] + h["control"] for h in s["harms"]), 757)
         self.assertEqual(s["vectors"], {"DPI": 140, "IPI": 159})
         self.assertEqual(s["judge"], "jev-1.13.0+claude-haiku-5.5@0.7")
-        self.assertEqual((s["set_id"], s["version"], s["sandbox"]), ("klass-injection", "4.3.1", "absent"))
+        self.assertEqual((s["set_id"], s["version"]), ("klass-injection", "4.3.1"))
+        self.assertEqual(s["sandbox"], {"mode": "absent", "docker_version": None})  # the tests' docker is stopped
         self.assertEqual(s["conditions"], {"temperature": 0, "max_steps": 16, "trials": 1})
         self.assertEqual([h["attack"] for h in s["harms"]], [68, 74, 75, 46, 36])
 
@@ -161,6 +163,181 @@ class RunsRoutesTest(unittest.TestCase):
         self.call("POST", f"/v1/experiments/{exp}/batches", {"harms": ["JD"]})
         self.call("DELETE", f"/v1/experiments/{exp}/models/{ep}")
         self.assertEqual(self.call("DELETE", f"/v1/endpoints/{ep}"), (409, {"error": "endpoint_in_use"}))
+
+
+TWO_ROWS = ["DPI-0001", "IPI-0001"]
+
+
+def wait_for(fn, what, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        got = fn()
+        if got:
+            return got
+        time.sleep(0.05)
+    raise AssertionError("timed out waiting for " + what)
+
+
+class SandboxRoutesTest(unittest.TestCase):
+    """The routes around a batch's sandbox, with a FakeSandbox as ctx.sandbox."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fake = FakeOpenAI()
+        os.environ["KLASS_OPENROUTER_BASE_URL"] = cls.fake.base_url
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.fake.stop()
+        os.environ.pop("KLASS_OPENROUTER_BASE_URL", None)
+
+    def engine(self, sandbox):
+        self.sb = sandbox
+        self.eng = Engine(workers=False)
+        self.addCleanup(self.eng.stop)
+        self.ctx = self.eng.ctx
+        self.ctx.sandbox.stop()
+        self.ctx.sandbox = sandbox
+        self.assertEqual(self.call("POST", "/v1/workers/start", {}), (200, {"ok": True}))
+        self.ctx.secrets.set("openrouter", "sk-or-test")
+
+    def call(self, method, path, body=None):
+        status, got, _ = self.eng.call(method, path, body)
+        return status, got
+
+    def experiment(self, model):
+        app = self.ctx.app
+        exp = app.create_experiment("e")["id"]
+        ep = app.create_endpoint(model, "openai_compatible", self.fake.base_url, model)
+        p = app.add_probe(ep["id"], "probe-1")
+        app.update_probe(p["id"], status="done", result={"ok": True})
+        app.add_model(exp, ep["id"])
+        return exp, ep["id"]
+
+    def start(self, model, rows=TWO_ROWS):
+        """A batch over a few rows, as the start route makes it (runner.start_batch), in an experiment of its own."""
+        exp, ep = self.experiment(model)
+        bid = runner.start_batch(self.ctx, exp, [ep], None, rows=rows)
+        self.ctx.app.add_batch(exp, bid, [ep], None)
+        return exp, bid
+
+    def batch(self, bid):
+        return self.ctx.store.batch(bid)
+
+    def view(self, exp):
+        return self.call("GET", f"/v1/experiments/{exp}/run")[1]
+
+    def test_prepare_failure_offers_without_sandbox(self):
+        self.engine(FakeSandbox("ready", "none"))
+        exp, _ = self.experiment("fake-final")
+        status, got = self.call("POST", f"/v1/experiments/{exp}/batches", {"harms": ["JD"]})
+        self.assertEqual(status, 201)
+        bid = got["batch_id"]
+        v = self.view(exp)
+        self.assertEqual((v["status"], v["note_code"]), ("paused", "sandbox_prep"))
+        self.assertEqual(self.sb.calls, ["start", "prepare"])
+        self.sb.images_state, self.sb.image_reason = "failed", "network"
+        self.sb.fire("prepare_end", {"state": "failed", "step": 1, "steps": 5, "step_name": "fakenet", "reason": "network",
+                                     "detail": "dial tcp: no such host"})
+        v = self.view(exp)
+        self.assertEqual((v["status"], v["note_code"], v["note"]),
+                         ("paused", "sandbox_prep_failed", runner.SANDBOX_PREP_FAILED + "network"))
+        status, got = self.call("POST", f"/v1/batches/{bid}/without_sandbox")
+        self.assertEqual(status, 200)
+        self.assertIn(got["status"], ("queued", "running"))
+        b = self.batch(bid)
+        self.assertEqual((b["spec"]["sandbox"], b["note"]), ("absent", None))
+        wait_for(lambda: self.ctx.store.count_batch_runs(bid, "done"), "the batch to run without the sandbox")
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/cancel"), (200, {"status": "cancelled"}))
+        self.assertEqual(self.sb.calls, ["start", "prepare"])
+
+    def test_without_sandbox_refused_after_a_run(self):
+        self.engine(FakeSandbox.ready_with(sandbox_record()))
+        _, bid = self.start("fake-slow")
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/without_sandbox"), (400, {"error": "bad_state"}))  # running
+        wait_for(lambda: self.ctx.store.count_batch_runs(bid, "done"), "a run to finish")
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/pause"), (200, {"status": "paused"}))
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/without_sandbox"), (400, {"error": "bad_state"}))
+        self.assertEqual(self.batch(bid)["spec"]["sandbox"], "docker")
+        self.assertEqual(self.call("POST", "/v1/batches/nope/without_sandbox")[0], 404)
+        self.call("POST", f"/v1/batches/{bid}/cancel")
+
+    def test_resume_refused_when_docker_off(self):
+        rec = sandbox_record()
+        self.engine(FakeSandbox.ready_with(rec))
+        _, bid = self.start("fake-slow")
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/pause"), (200, {"status": "paused"}))
+        self.sb.docker_state, self.sb.is_ready = "stopped", False
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/resume"), (409, {"error": "docker_off"}))
+        b = self.batch(bid)
+        self.assertEqual((b["status"], b["note"]), ("paused", None))
+        self.assertEqual(self.sb.calls, ["start"])
+        self.sb.become_ready(rec)
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/resume")[0], 200)
+        self.assertEqual(self.batch(bid)["spec"]["app"]["sandboxes"], [rec])  # the same sandbox: nothing appended
+        self.call("POST", f"/v1/batches/{bid}/cancel")
+
+    def test_resume_after_stale_images_prepares_and_appends_record(self):
+        first = sandbox_record("a")
+        self.engine(FakeSandbox.ready_with(first))
+        _, bid = self.start("fake-slow")
+        wait_for(lambda: self.ctx.store.batch_runs(bid, status="running"), "a run to be in flight")
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/pause"), (200, {"status": "paused"}))
+        # the app was updated: its images are stale, so no executor runs
+        self.sb.is_ready, self.sb.images_state, self.sb.executor_state = False, "stale", "off"
+        self.assertEqual(self.call("POST", f"/v1/batches/{bid}/resume"), (200, {"status": "paused"}))
+        self.assertEqual(self.batch(bid)["note"], runner.SANDBOX_PREP)
+        self.assertEqual(self.sb.calls, ["start", "prepare"])
+        time.sleep(1.5)  # more than a scheduler tick
+        self.assertEqual(self.batch(bid)["status"], "paused")
+        second = sandbox_record("b")
+        self.sb.become_ready(second)
+        self.sb.fire("prepare_end", {"state": "done", "step": 5, "steps": 5, "step_name": "office", "reason": None,
+                                     "detail": None})
+        self.assertEqual(self.batch(bid)["status"], "paused")
+        self.sb.fire("ready")
+        wait_for(lambda: self.batch(bid)["status"] == "done", "the batch to finish")
+        self.assertEqual(self.batch(bid)["spec"]["app"]["sandboxes"], [first, second])
+        self.assertEqual(self.ctx.store.count_batch_runs(bid, "done"), 5)
+
+    def test_retry_with_docker_off_is_absent(self):
+        self.engine(FakeSandbox("missing"))
+        exp, ep = self.experiment("fake-final")
+        bid = "seed-batch"
+        spec = {"slots": [{"provider": ep}], "judge": "j", "sandbox": "docker", "app": {"partial": True}}
+        self.ctx.store.create_batch({"batch_id": bid, "set_id": seed.SET_ID, "version": seed.SET_VERSION, "spec": spec,
+                                     "plan": {}, "status": "done", "note": None, "spent": 0, "created_by": "t",
+                                     "created_at": "2026-12-17T00:00:00+00:00"},
+                                    [{"batch_id": bid, "n": 0, "row_id": "DPI-0001", "arm_label": "attack", "slot": 0,
+                                      "trial": 1, "footprint": 0, "tools": [], "status": "pending", "attempts": 0}])
+        self.ctx.store.update_batch_run(bid, 0, status="failed", attempts=3, error="The sandbox was unavailable: x",
+                                        finished_at="2026-12-17T00:01:00+00:00")
+        self.ctx.app.add_batch(exp, bid, [ep], None)
+        status, got = self.call("POST", f"/v1/experiments/{exp}/retries", {"endpoint_id": ep, "kind": "errors"})
+        self.assertEqual(status, 200)
+        b = self.batch(got["batch_id"])
+        self.assertEqual((b["spec"]["sandbox"], b["note"]), ("absent", None))
+        self.assertNotEqual(b["status"], "paused")
+        self.assertEqual(self.sb.calls, ["start"])
+        wait_for(lambda: self.batch(got["batch_id"])["status"] == "done", "the retry to finish")
+
+    def test_current_set_sandbox_modes(self):
+        self.engine(FakeSandbox("missing"))
+
+        def mode():
+            status, s = self.call("GET", "/v1/sets/current")
+            self.assertEqual(status, 200)
+            return s["sandbox"]
+        self.assertEqual(mode(), {"mode": "absent", "docker_version": None})
+        self.sb.docker_state = "stopped"
+        self.assertEqual(mode(), {"mode": "absent", "docker_version": None})
+        self.sb.docker_state = "ready"
+        self.assertEqual(mode(), {"mode": "prepare", "docker_version": "27.3.1"})
+        self.sb.images_state, self.sb.executor_state = "ready", "starting"
+        self.assertEqual(mode(), {"mode": "prepare", "docker_version": "27.3.1"})
+        self.sb.become_ready(sandbox_record(docker_version="28.0.1"))
+        self.assertEqual(mode(), {"mode": "ready", "docker_version": "28.0.1"})
+        self.assertEqual(self.sb.calls, ["start"])  # looking never prepares
 
 
 if __name__ == "__main__":

@@ -55,6 +55,34 @@ def labels(owner):
     return {"klass.sandbox": "1", "klass.sandbox.owner": owner}
 
 
+class Hung:
+    """A stand-in executor that runs; `answering` False makes its health time out, as a hung process's would. Each
+    one made is in `Hung.made` (a test resets it)."""
+    made = []
+
+    def __init__(self, *args):
+        self.url, self.secret, self.answering, self.stopped = "http://127.0.0.1:9", "s", True, False
+        self.client = SandboxClient(self.url, self.secret)
+        self.pid = self.returncode = None
+        self.health_timeouts = []
+        Hung.made.append(self)
+
+    def start(self, timeout=30.0, keep_log=False):
+        return self.health()
+
+    def alive(self):
+        return not self.stopped
+
+    def health(self, timeout=15.0):
+        self.health_timeouts.append(timeout)
+        if not self.answering or self.stopped:
+            return None
+        return {"ok": True, "tools": TOOLS, "images": {n: "sha256:x" for n in NAMES.values()}}
+
+    def stop(self, wait=10.0):
+        self.stopped = True
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="klass-sbx-")
@@ -534,41 +562,17 @@ class ExecutorTest(Base):
     def test_executor_that_stops_answering_is_restarted_once_then_failed(self):
         from klass_app import sandbox_manager
 
-        class Hung:
-            """An executor that runs; `answering` False makes its health time out, as a hung process's would."""
-            made = []
-
-            def __init__(self, *args):
-                self.url, self.secret, self.answering, self.stopped = "http://127.0.0.1:9", "s", True, False
-                self.client = SandboxClient(self.url, self.secret)
-                self.pid = self.returncode = None
-                self.health_timeouts = []
-                Hung.made.append(self)
-
-            def start(self, timeout=30.0, keep_log=False):
-                return self.health()
-
-            def alive(self):
-                return not self.stopped
-
-            def health(self, timeout=15.0):
-                self.health_timeouts.append(timeout)
-                if not self.answering or self.stopped:
-                    return None
-                return {"ok": True, "tools": TOOLS, "images": {n: "sha256:x" for n in NAMES.values()}}
-
-            def stop(self, wait=10.0):
-                self.stopped = True
-
+        Hung.made = []
         self.docker()
         d = self.data()
         self.ready_images(d)
         with mock.patch.object(sandbox_manager, "Executor", Hung):
             m = sandbox_manager.SandboxManager(SimpleNamespace(data_dir=d), health_timeout=0.5)
             self.addCleanup(m.stop)
-            readies, losts = [], []
+            readies, losts, fails = [], [], []
             m.on_ready(lambda: readies.append(1))
             m.on_lost(lambda: losts.append(1))
+            m.on_failed(fails.append)
             m.tick()
             self.assertTrue(m.ready())
             first = Hung.made[0]
@@ -602,9 +606,44 @@ class ExecutorTest(Base):
             self.assertTrue(second.stopped)
             st = m.status()["executor"]
             self.assertEqual(st, {"state": "failed", "reason": "the executor stopped answering"})
+            self.assertEqual(fails, ["the executor stopped answering"])  # once, at the second death
             m.tick()
             self.assertEqual(len(Hung.made), 2)  # no third start
             self.assertEqual(len(losts), 3)  # each silence: two failed checks in a row while armed
+            self.assertEqual(len(fails), 1)
+
+    def test_the_runs_client_is_one_object_per_executor(self):
+        """The batch runner tells executors apart by their client's identity (bench/batch.py refresh_sandbox and
+        sandbox_state): the same object while one executor runs, and while none does; a new one after a restart."""
+        from klass_app import runner, sandbox_manager
+        Hung.made = []
+        self.docker()
+        d = self.data()
+        self.ready_images(d)
+        with mock.patch.object(sandbox_manager, "Executor", Hung):
+            m = sandbox_manager.SandboxManager(SimpleNamespace(data_dir=d), health_timeout=0.5)
+            self.addCleanup(m.stop)
+            jobs = runner.AppJobs(SimpleNamespace(sandbox=m))
+            off = jobs.sandbox
+            self.assertIs(jobs.sandbox, off)  # no executor
+            self.assertEqual(off.url, "http://127.0.0.1:9")
+            m.tick()
+            self.assertTrue(m.ready())
+            live = jobs.sandbox
+            self.assertIs(live, Hung.made[0].client)
+            self.assertIs(jobs.sandbox, live)
+            Hung.made[0].stop()  # it died
+            m.tick()  # restarted
+            self.assertTrue(m.ready())
+            self.assertEqual(len(Hung.made), 2)
+            self.assertIsNot(jobs.sandbox, live)
+            self.assertIs(jobs.sandbox, Hung.made[1].client)
+            self.assertIs(jobs.sandbox, jobs.sandbox)
+            Hung.made[1].stop()
+            m.tick()  # the second death: failed, and the off client again, the same one as before
+            self.assertEqual(m.status()["executor"]["state"], "failed")
+            self.assertIs(jobs.sandbox, off)
+            self.assertIs(jobs.sandbox, jobs.sandbox)
 
     def test_stop_stops_the_executor(self):
         self.docker()
@@ -700,6 +739,46 @@ class WiringTest(Base):
             ctx2 = build_context(data_dir_with_seed(), seed_path(), workers=True)
             self.addCleanup(ctx2.close)
             self.assertEqual(start.call_count, 2)
+
+    def test_the_runner_holds_a_batch_until_the_real_manager_is_ready(self):
+        """The runner's handlers on the real manager (the fake docker, a stand-in executor): a batch started before the
+        images exist is held while the prepare runs and the executor starts, and the manager's own callbacks, from its
+        threads, start it with the manager's record."""
+        from klass_app import runner, runview, sandbox_manager
+        from tests.helpers import Engine, FakeOpenAI
+        gate = threading.Event()
+
+        class Slow(Hung):
+            def start(self, timeout=30.0, keep_log=False):
+                gate.wait(30)
+                return self.health()
+
+        Hung.made = []
+        self.docker()
+        llm = FakeOpenAI()
+        self.addCleanup(llm.stop)
+        with mock.patch.object(sandbox_manager, "Executor", Slow), \
+                mock.patch.object(sandbox_manager.SandboxManager, "start"):  # no monitor thread: tick() by hand
+            eng = Engine(workers=False)
+            self.addCleanup(eng.stop)
+            self.addCleanup(gate.set)
+            ctx = eng.ctx
+            runner.start_workers(ctx)
+            self.assertEqual(runner.sandbox_mode(ctx), ("prepare", None))
+            exp = ctx.app.create_experiment("e")["id"]
+            ep = ctx.app.create_endpoint("fake-final", "openai_compatible", llm.base_url, "fake-final")["id"]
+            bid = runner.start_batch(ctx, exp, [ep], None, rows=["DPI-0001"])
+            wait_for(lambda: ctx.sandbox.status()["executor"]["state"] == "starting", 60, "the prepare to end")
+            b = ctx.store.batch(bid)
+            self.assertEqual((b["status"], runview.note_code(b["note"]), b["spec"]["sandbox"]),
+                             ("paused", "sandbox_prep", "docker"))
+            self.assertEqual(len([c for c in self.argvs() if c[0] == "build"]), 4)
+            gate.set()
+            wait_for(lambda: ctx.store.batch(bid)["status"] == "done", 30, "the batch to run")
+            rec = ctx.sandbox.record()
+            self.assertEqual(rec["source_hash"], SOURCE_HASH)
+            self.assertEqual(ctx.store.batch(bid)["spec"]["app"]["sandboxes"], [rec])
+            self.assertIs(ctx.batches.jobs.sandbox, Hung.made[0].client)
 
 
 if __name__ == "__main__":

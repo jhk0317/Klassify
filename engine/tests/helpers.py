@@ -85,3 +85,97 @@ class Engine:
         self.server.shutdown()
         self.server.server_close()
         self.ctx.close()
+
+
+def sandbox_record(images="a", docker_version="27.3.1"):
+    """A spec.app.sandboxes entry as SandboxManager.record() gives it; `images` varies the image ids."""
+    return {"runtime": "runc", "docker_version": docker_version, "os": "linux", "arch": "aarch64", "isolation": "per-run",
+            "images": {n: "sha256:" + images * 64 for n in ("fakenet", "base", "sandbox", "office")},
+            "source_hash": "f" * 64}
+
+
+class FakeSandbox:
+    """Stands in for SandboxManager (ctx.sandbox) in batch tests: settable states, the calls it got, and its callbacks,
+    which a test fires by hand (`fire`). Docker `missing` by default, as on a computer without it."""
+
+    OFF_URL = "http://127.0.0.1:9"
+
+    def __init__(self, docker_state="missing", images_state="none", client=None):
+        from bench.sandbox import SandboxClient
+        self.docker_state, self.docker_version = docker_state, "27.3.1"
+        self.images_state, self.image_reason = images_state, None
+        self.executor_state, self.executor_reason = "off", None
+        self.is_ready, self.the_record = False, None
+        self.can_run = True  # what ensure_running() answers
+        self.calls = []
+        self.callbacks = {"ready": [], "lost": [], "prepare_end": [], "failed": []}
+        self.live_client = client
+        self.off_client = SandboxClient(self.OFF_URL, "")
+
+    @classmethod
+    def ready_with(cls, record, client=None):
+        fake = cls("ready", "ready", client=client)
+        fake.become_ready(record)
+        return fake
+
+    def become_ready(self, record):
+        self.docker_state, self.images_state, self.image_reason = "ready", "ready", None
+        self.executor_state, self.executor_reason = "ready", None
+        self.is_ready, self.the_record = True, record
+
+    def fire(self, kind, *args):
+        for cb in list(self.callbacks[kind]):
+            cb(*args)
+
+    # --- the SandboxManager surface the runner uses -------------------------------------------------------------
+    def start(self):
+        self.calls.append("start")
+
+    def stop(self):
+        pass
+
+    def status(self):
+        known = self.docker_state not in ("missing", "stopped")
+        return {"docker": {"state": self.docker_state, "version": self.docker_version if known else None, "arch": None,
+                           "mem_bytes": None, "cpus": None},
+                "image": {"state": self.images_state, "step": None, "steps": 5, "step_name": None,
+                          "reason": self.image_reason, "size_bytes": None, "built_at": None},
+                "executor": {"state": self.executor_state, "reason": self.executor_reason},
+                "runs_at_once": 1, "owner": "klassify-00000000"}
+
+    def ready(self):
+        return self.is_ready
+
+    def record(self):
+        return dict(self.the_record) if self.is_ready and self.the_record else None
+
+    def client(self):
+        return self.live_client if self.is_ready and self.live_client is not None else self.off_client
+
+    def prepare(self):
+        from klass_app.sandbox_manager import DockerNotReady
+        self.calls.append("prepare")
+        if self.docker_state != "ready":
+            raise DockerNotReady("docker_not_ready")
+        self.images_state = "building"
+        return self.status()
+
+    def cancel_prepare(self):
+        self.calls.append("cancel_prepare")
+        return self.status()
+
+    def ensure_running(self):
+        self.calls.append("ensure_running")
+        return self.can_run
+
+    def on_ready(self, cb):
+        self.callbacks["ready"].append(cb)
+
+    def on_lost(self, cb):
+        self.callbacks["lost"].append(cb)
+
+    def on_prepare_end(self, cb):
+        self.callbacks["prepare_end"].append(cb)
+
+    def on_failed(self, cb):
+        self.callbacks["failed"].append(cb)
