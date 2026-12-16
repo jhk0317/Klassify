@@ -4,6 +4,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from klass_app import sandbox_docker as sd
 from tests import fake_docker
@@ -94,6 +95,21 @@ class FakeDockerTest(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         with open(calls) as f:
             self.assertEqual(json.loads(f.readline()), ["run", "img"])
+
+
+class DockerEnvTest(unittest.TestCase):
+    def test_only_what_picks_and_reaches_the_daemon(self):
+        """PATH, HOME, the DOCKER_* that pick the daemon, and what an ssh:// context (SSH_AUTH_SOCK) or a TLS
+        DOCKER_HOST (DOCKER_CERT_PATH, DOCKER_TLS_VERIFY) needs to reach it. Nothing else of the engine's."""
+        env = {"PATH": "/bin", "HOME": "/h", "DOCKER_HOST": "tcp://box:2376", "DOCKER_CONTEXT": "c", "DOCKER_CONFIG": "/cfg",
+               "SSH_AUTH_SOCK": "/tmp/agent.sock", "DOCKER_CERT_PATH": "/certs", "DOCKER_TLS_VERIFY": "1",
+               "KLASS_ENGINE_TOKEN": "t", "OPENROUTER_KEY": "k", "SSH_AGENT_PID": "1"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(sd.docker_env(), {k: env[k] for k in (
+                "PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "SSH_AUTH_SOCK", "DOCKER_CERT_PATH",
+                "DOCKER_TLS_VERIFY")})
+        with mock.patch.dict(os.environ, {"PATH": "/bin"}, clear=True):
+            self.assertEqual(sd.docker_env(), {"PATH": "/bin"})  # unset ones are left out
 
 
 class FindDockerTest(unittest.TestCase):

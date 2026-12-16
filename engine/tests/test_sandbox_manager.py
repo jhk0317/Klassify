@@ -141,8 +141,9 @@ class Base(unittest.TestCase):
         self.edit(fn)
 
     def manager(self, data_dir):
+        """A manager that asks Docker at every tick (detect_ttl 0), so a test sees a change at its next tick()."""
         from klass_app.sandbox_manager import SandboxManager
-        m = SandboxManager(SimpleNamespace(data_dir=data_dir))
+        m = SandboxManager(SimpleNamespace(data_dir=data_dir), detect_ttl=0)
         self.addCleanup(m.stop)
         return m
 
@@ -569,7 +570,7 @@ class ExecutorTest(Base):
         d = self.data()
         self.ready_images(d)
         with mock.patch.object(sandbox_manager, "Executor", Hung):
-            m = sandbox_manager.SandboxManager(SimpleNamespace(data_dir=d), health_timeout=0.5)
+            m = sandbox_manager.SandboxManager(SimpleNamespace(data_dir=d), health_timeout=0.5, detect_ttl=0)
             self.addCleanup(m.stop)
             readies, losts, fails = [], [], []
             m.on_ready(lambda: readies.append(1))
@@ -588,6 +589,7 @@ class ExecutorTest(Base):
             self.edit(lambda s: s.update(down=False))
             m.tick()
             self.assertEqual((len(Hung.made), first.stopped, len(readies), len(losts)), (1, False, 2, 1))
+            self.assertEqual(fails, ["docker stopped"])  # Docker going away is told too: a held batch stops waiting
 
             first.answering = False
             m.tick()
@@ -608,11 +610,11 @@ class ExecutorTest(Base):
             self.assertTrue(second.stopped)
             st = m.status()["executor"]
             self.assertEqual(st, {"state": "failed", "reason": "the executor stopped answering"})
-            self.assertEqual(fails, ["the executor stopped answering"])  # once, at the second death
+            self.assertEqual(fails, ["docker stopped", "the executor stopped answering"])  # once, at the second death
             m.tick()
             self.assertEqual(len(Hung.made), 2)  # no third start
             self.assertEqual(len(losts), 3)  # each silence: two failed checks in a row while armed
-            self.assertEqual(len(fails), 1)
+            self.assertEqual(len(fails), 2)
 
     def test_the_runs_client_is_one_object_per_executor(self):
         """The batch runner tells executors apart by their client's identity (bench/batch.py refresh_sandbox and
@@ -665,11 +667,41 @@ class ExecutorTest(Base):
         self.assertEqual([c[:2] for c in self.argvs()].count(["ps", "-aq"]), 2)
 
 
+class DetectionTest(Base):
+    def test_the_monitor_asks_docker_at_most_every_ten_seconds(self):
+        """Spec 5: Docker's state is cached 10 s. The monitor looks every 5 s (the executor), but runs `docker version`
+        and `docker info` only when the cache is older than that."""
+        from klass_app.sandbox_manager import SandboxManager
+        self.docker()
+        m = SandboxManager(SimpleNamespace(data_dir=self.data()))
+        self.addCleanup(m.stop)
+        detections = lambda: [a[0] for a in self.argvs()].count("version")  # noqa: E731
+        for _ in range(4):
+            m.tick()
+        self.assertEqual(detections(), 1)
+        self.edit(lambda st: st.update(down=True))
+        m.tick()
+        self.assertEqual((detections(), m.status()["docker"]["state"]), (1, "ready"))  # until the cache is 10 s old
+
+        quick = SandboxManager(SimpleNamespace(data_dir=self.data("quick")), detect_ttl=0.3)
+        self.addCleanup(quick.stop)
+        quick.tick()
+        quick.tick()
+        self.assertEqual(detections(), 2)
+        self.assertEqual(quick.status()["docker"]["state"], "stopped")
+        self.edit(lambda st: st.update(down=False))
+        time.sleep(0.35)
+        quick.tick()
+        self.assertEqual((detections(), quick.status()["docker"]["state"]), (3, "ready"))
+
+
 class RoutesTest(Base):
     def test_routes(self):
+        from klass_app import sandbox_manager
         from tests.helpers import Engine
         self.docker(build_seconds={NAMES["fakenet"]: 3, "": 0})
-        eng = Engine(workers=False)
+        with mock.patch.object(sandbox_manager, "DETECT_TTL", 0):  # Docker stopping shows at the next tick()
+            eng = Engine(workers=False)
         self.addCleanup(eng.stop)
         status, body, _ = eng.call("GET", "/v1/sandbox")
         self.assertEqual(status, 200)
@@ -781,6 +813,49 @@ class WiringTest(Base):
             self.assertEqual(rec["source_hash"], SOURCE_HASH)
             self.assertEqual(ctx.store.batch(bid)["spec"]["app"]["sandboxes"], [rec])
             self.assertIs(ctx.batches.jobs.sandbox, Hung.made[0].client)
+
+    def test_docker_stopping_while_the_executor_starts_ends_the_hold(self):
+        """A batch held while the executor starts (the images are ready) is not left "샌드박스를 켜는 중" when Docker
+        stops: the monitor's next look ends the hold like a failed prepare, with the reason from Docker's state."""
+        from klass_app import runner, runview, sandbox_manager
+        from tests.helpers import Engine, FakeOpenAI
+        gate = threading.Event()
+
+        class Slow(Hung):
+            def start(self, timeout=30.0, keep_log=False):
+                gate.wait(30)
+                return self.health()
+
+        Hung.made = []
+        self.docker()
+        llm = FakeOpenAI()
+        self.addCleanup(llm.stop)
+        with mock.patch.object(sandbox_manager, "Executor", Slow), mock.patch.object(sandbox_manager, "DETECT_TTL", 0), \
+                mock.patch.object(sandbox_manager.SandboxManager, "start"):  # no monitor thread: tick() by hand
+            eng = Engine(workers=False)
+            self.addCleanup(eng.stop)
+            self.addCleanup(gate.set)
+            ctx = eng.ctx
+            self.ready_images(eng.data_dir)
+            runner.start_workers(ctx)
+            exp = ctx.app.create_experiment("e")["id"]
+            ep = ctx.app.create_endpoint("fake-final", "openai_compatible", llm.base_url, "fake-final")["id"]
+            bid = runner.start_batch(ctx, exp, [ep], None, rows=["DPI-0001"])
+            self.assertEqual(ctx.sandbox.status()["executor"]["state"], "starting")
+            b = ctx.store.batch(bid)
+            self.assertEqual((b["status"], runview.note_code(b["note"])), ("paused", "sandbox_prep"))
+            ctx.sandbox.tick()  # still starting, Docker fine: the hold stays
+            self.assertEqual(runview.note_code(ctx.store.batch(bid)["note"]), "sandbox_prep")
+
+            self.edit(lambda st: st.update(down=True))
+            ctx.sandbox.tick()
+            b = ctx.store.batch(bid)
+            self.assertEqual((b["status"], b["note"]), ("paused", runner.SANDBOX_PREP_FAILED + "docker stopped"))
+            self.assertEqual(ctx.sandbox.status()["executor"]["state"], "starting")
+            gate.set()  # the start answers later: the batch is no longer held, so it does not start by itself
+            wait_for(lambda: ctx.sandbox.executor is not None, 10, "the start to finish")
+            time.sleep(0.5)
+            self.assertEqual(ctx.store.batch(bid)["status"], "paused")
 
 
 if __name__ == "__main__":

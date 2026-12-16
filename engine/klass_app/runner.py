@@ -344,11 +344,14 @@ def _make_ready(ctx, batch_id):
     """For a batch just held: start what the sandbox lacks, as its status shows it now (a prepare may have ended since
     the caller looked). The images when they are not ready (a prepare under way is joined, never begun again), else the
     executor. When that cannot start (Docker went away; the executor failed twice), the batch gets SANDBOX_PREP_FAILED
-    and the reason, never a wait for nothing. When the sandbox got ready meanwhile, its on_ready has passed: the held
-    batches start here."""
+    and the reason, never a wait for nothing; Docker going away later ends the hold through on_failed. When the sandbox
+    got ready meanwhile, its on_ready has passed: the held batches start here."""
     why = None
     try:
-        if ctx.sandbox.status()["image"]["state"] != "ready":
+        st = ctx.sandbox.status()
+        if st["docker"]["state"] != "ready":  # it went away after the caller looked; on_failed may have passed
+            why = "docker " + st["docker"]["state"]
+        elif st["image"]["state"] != "ready":
             ctx.sandbox.prepare()
         elif not ctx.sandbox.ensure_running():
             why = ctx.sandbox.status()["executor"].get("reason") or "other"
@@ -387,7 +390,8 @@ def _prepare_ended(ctx, snap):
 
 
 def _executor_failed(ctx, reason):
-    """on_failed: the executor will not start again before Docker comes back or a prepare ends done."""
+    """on_failed: the executor will not start again before Docker comes back or a prepare ends done, or Docker stopped
+    answering. Either way the held batches stop waiting, like after a failed prepare."""
     _prep_failed(ctx, reason or "other")
 
 

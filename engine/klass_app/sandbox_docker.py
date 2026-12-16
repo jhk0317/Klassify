@@ -33,10 +33,15 @@ def find_docker(env, packaged):
     return None
 
 
+_DAEMON_VARS = ("HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
+                "SSH_AUTH_SOCK",  # an ssh:// context or DOCKER_HOST reaches the daemon through the agent
+                "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")  # a TLS DOCKER_HOST
+
+
 def docker_env():
-    """The minimal environment every docker call gets: PATH plus the variables that pick the daemon."""
+    """The minimal environment every docker call gets: PATH plus the variables that pick and reach the daemon."""
     env = {"PATH": os.environ.get("PATH", "")}
-    for key in ("HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
+    for key in _DAEMON_VARS:
         if os.environ.get(key):
             env[key] = os.environ[key]
     return env

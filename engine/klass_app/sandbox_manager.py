@@ -1,7 +1,8 @@
 """The engine's sandbox as one thing: Docker's state, the four images, and the executor process.
 
-A monitor thread looks every 5 s (`tick`): Docker, fresh; the images, at most every 30 s (their status takes up to
-nine docker calls); then the executor, alive and answering. It starts the executor once Docker and the images are
+A monitor thread looks every 5 s (`tick`): Docker, through a 10 s cache (spec 5: `docker version` and `docker info` run
+at most every 10 s); the images, at most every 30 s (their status takes up to nine docker calls); then the executor,
+alive and answering. It starts the executor once Docker and the images are
 ready, restarts it once if it dies (a second death leaves it `failed`), and tells the batch runner through callbacks
 when the sandbox becomes ready, when it is lost, when a prepare ends, and when the executor ends `failed`. The routes
 read the snapshot the monitor keeps and never wait on the daemon, except for one detection before the monitor's first
@@ -21,6 +22,7 @@ from .sandbox_exec import Executor, ExecutorError, exit_reason, owner_for
 
 ENGINE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INTERVAL = 5.0
+DETECT_TTL = 10.0  # Docker's state is asked again once the last answer is this old
 IMAGE_TTL = 30.0
 OFF_URL = "http://127.0.0.1:9"  # the discard port: nothing answers, so every execution call is "unavailable"
 LOST_AFTER = 2  # failed checks in a row
@@ -50,11 +52,13 @@ def _created(docker, name):
 class SandboxManager:
     """See the module docstring. Uses ctx.data_dir only."""
 
-    def __init__(self, ctx, interval=INTERVAL, image_ttl=IMAGE_TTL, health_timeout=15.0):
+    def __init__(self, ctx, interval=INTERVAL, image_ttl=IMAGE_TTL, health_timeout=15.0, detect_ttl=None):
         self.data_dir = ctx.data_dir
         self.engine_dir = ENGINE_DIR
         self.python = sys.executable  # the bundled Python in the packaged app
         self.interval, self.image_ttl, self.health_timeout = interval, image_ttl, health_timeout
+        self.detect_ttl = DETECT_TTL if detect_ttl is None else detect_ttl
+        self._detector = None  # sandbox_docker.Detector for the docker binary last found
         self.owner = owner_for(self.data_dir)
         self.source_hash = seed.sandbox_source_hash()
         self.tag = self.source_hash[:12]
@@ -96,8 +100,10 @@ class SandboxManager:
         self._add("prepare_end", cb)
 
     def on_failed(self, cb):
-        """cb(reason) when the executor ends `failed` (its second death or failed start since the allowance was last
-        reset): nothing starts it again until Docker comes back or a prepare ends done."""
+        """cb(reason) when the sandbox will not become ready by itself: the executor ended `failed` (its second death
+        or failed start since the allowance was last reset; nothing starts it again until Docker comes back or a
+        prepare ends done), or the monitor saw Docker stop answering (reason "docker <state>", for example "docker
+        stopped"). A batch held for the sandbox must not wait on either."""
         self._add("failed", cb)
 
     def _add(self, kind, cb):
@@ -275,7 +281,11 @@ class SandboxManager:
         if self._halt.is_set():
             return
         events = []
+        with self._lock:
+            was = self._det
         det = self._observe()
+        if was is not None and was["state"] == "ready" and det["state"] != "ready":
+            events.append(("failed", "docker " + det["state"]))  # Docker went away: what waits for the sandbox stops
         self._check(det, events)
         self._fire(events)
 
@@ -291,7 +301,9 @@ class SandboxManager:
                 if first_only and self._det is not None:
                     return self._det
             docker = sandbox_docker.find_docker(os.environ, packaged=False)
-            det = sandbox_docker.detect(docker)
+            if self._detector is None or self._detector.docker != docker:  # a new binary: its own cache
+                self._detector = sandbox_docker.Detector(docker, ttl=self.detect_ttl)
+            det = self._detector.get()
             with self._lock:
                 was = self._det
                 came_up = det["state"] == "ready" and was is not None and was["state"] != "ready"
