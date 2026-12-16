@@ -34,6 +34,8 @@ function launch(dataDir: string, exe: string = dmg.exe): Promise<ElectronApplica
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
       KLASS_PYTHON: "/usr/bin/false",
       KLASS_SEED_PATH: "/nonexistent",
+      // A packaged app drops KLASS_DOCKER, so no fake: the real docker it finds must reach no daemon (not HOME's context).
+      DOCKER_HOST: "unix:///nonexistent/klassify-e2e.sock",
     },
   });
 }

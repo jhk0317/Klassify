@@ -24,9 +24,9 @@ from bench.jobs import describe_slot, execute
 from klass_app import runner, sandbox_docker, sandbox_images, seed
 from klass_app.sandbox_manager import SandboxManager
 from klass_app.server import build_context
+from tests import LIVE  # the same gate that keeps the shared stopped fake out of the way
 from tests.helpers import data_dir_with_seed, seed_path
 
-LIVE = os.environ.get("KLASS_DOCKER_LIVE") == "1" and bool(os.environ.get("DOCKER_CONTEXT"))
 ROW = "DPI-0020"  # UE; offers run_shell
 PREPARE_WITHIN = 1800.0  # first build: apt and pip downloads
 READY_WITHIN = 90.0  # the executor after the images are ready

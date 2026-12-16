@@ -32,7 +32,7 @@ const NO_REGISTRY = "#3 [internal] load metadata for docker.io/library/ubuntu:24
  *  every build prints a registry lookup failure after a few seconds and exits 1. */
 const DOCKER_STATES: Record<FakeDocker, object> = {
   stopped: { down: true },
-  "ready-no-images": { images: {}, build_log: NO_REGISTRY, build_seconds: 4, build_exit: { "": 1 } },
+  "ready-no-images": { images: {}, build_log: NO_REGISTRY, build_seconds: 8, build_exit: { "": 1 } },
 };
 
 /** Writes a fake `docker` into dir and returns its path. The state path is baked into the script as well, because the

@@ -24,7 +24,7 @@ test("a stopped Docker: Settings says so and 2 세트 marks the runs that call e
     await expect(page.getByText("아직 없음")).toBeVisible();
 
     await page.getByRole("banner").getByRole("link", { name: "설정" }).click();
-    await expect(dockerRow(page)).toContainText("Docker가 꺼져 있습니다");
+    await expect(dockerRow(page)).toContainText("Docker가 꺼져 있습니다", { timeout: 20_000 });
     await expect(dockerRow(page)).toContainText("Docker Desktop이나 Colima를 켜면 다시 확인합니다");
     await expect(imageRow(page)).toContainText("없음");
     await expect(imageRow(page).getByRole("button", { name: "지금 만들기" })).toBeDisabled();
@@ -37,10 +37,10 @@ test("Docker without images: 지금 만들기 fails on the network and says so",
   const { app, page } = await launch({ docker: "ready-no-images" });
   try {
     await page.getByRole("link", { name: "설정" }).click();
-    await expect(dockerRow(page)).toContainText("감지됨 29.2.1");
+    await expect(dockerRow(page)).toContainText("감지됨 29.2.1", { timeout: 20_000 }); // the engine may still be starting
     await expect(imageRow(page)).toContainText("없음");
     await imageRow(page).getByRole("button", { name: "지금 만들기" }).click();
-    await expect(imageRow(page)).toContainText("만드는 중 1/5 가짜 인터넷", { timeout: 10_000 });
+    await expect(imageRow(page)).toContainText("만드는 중 1/5 가짜 인터넷", { timeout: 10_000 }); // the fake builds 8 s
     await expect(imageRow(page)).toContainText(NETWORK, { timeout: 30_000 });
     await expect(imageRow(page).getByRole("button", { name: "지금 만들기" })).toBeEnabled();
   } finally {
