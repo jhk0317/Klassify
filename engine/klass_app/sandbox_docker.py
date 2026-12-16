@@ -98,7 +98,7 @@ class Detector:
 
     def get(self, fresh=False):
         with self._lock:
-            now = self.clock()
-            if fresh or self._cache is None or now - self._cache[0] >= self.ttl:
-                self._cache = (now, detect(self.docker, self._run))
+            if fresh or self._cache is None or self.clock() - self._cache[0] >= self.ttl:
+                value = detect(self.docker, self._run)
+                self._cache = (self.clock(), value)  # stamped after detect, so a slow daemon does not stampede the waiters
             return dict(self._cache[1])

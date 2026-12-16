@@ -166,6 +166,26 @@ class DetectorThreadsTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(n.count("version"), 1)
 
+    def test_slow_detect_does_not_make_waiters_rerun_it(self):
+        import threading
+        n = []
+        now = [0.0]
+
+        class P:
+            returncode, stdout, stderr = 0, json.dumps({"Os": "linux"}), ""
+
+        def run(argv, **kw):
+            n.append(argv[1])
+            now[0] += 30  # slower than the ttl
+            return P()
+        det = sd.Detector("/x/docker", ttl=10.0, clock=lambda: now[0], run=run)
+        ts = [threading.Thread(target=det.get) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(n.count("version"), 1)
+
     def test_oserror_is_stopped(self):
         def boom(*a, **k):
             raise OSError("Exec format error")
