@@ -7,20 +7,19 @@ everything else it needs go in its environment, never in argv.
 """
 import hashlib
 import http.client
-import json
 import os
 import secrets
 import socket
 import subprocess
 import threading
 import time
-import urllib.request
+
+from bench.sandbox import SandboxClient, SandboxUnavailable
 
 from .sandbox_docker import docker_env
 
 START_TIMEOUT = 30.0
 STOP_WAIT = 10.0
-_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 127.0.0.1 never goes through a proxy
 
 
 def owner_for(data_dir):
@@ -47,7 +46,8 @@ def _free_port():
 
 
 class Executor:
-    """One executor process. A new port and secret at each start()."""
+    """One executor process. A new port and secret at each start(). `client` is the SandboxClient the batch runs get;
+    health() goes through it too, so readiness is measured on the transport the runs use (direct for 127.0.0.1)."""
 
     def __init__(self, python, engine_dir, data_dir, docker, owner, max_sessions, images):
         self.python, self.engine_dir, self.data_dir = python, engine_dir, data_dir
@@ -55,6 +55,7 @@ class Executor:
         self.images = dict(images)  # needs "sandbox", "office" and "fakenet" (image_names(tag) has them)
         self.url = None
         self.secret = None
+        self.client = None
         self.proc = None
         self._lock = threading.Lock()
         self._closed = False
@@ -75,6 +76,7 @@ class Executor:
         env = docker_env()  # PATH, HOME and the DOCKER_* variables: nothing of the engine's own (its token, keys)
         env.update({
             "PYTHONPATH": self.engine_dir,
+            "PYTHONNOUSERSITE": "1",  # nothing from the user's site-packages in the executor
             "SANDBOX_SECRET": secret,
             "SANDBOX_ISOLATION": "per-run",
             "SANDBOX_OWNER": self.owner,
@@ -106,6 +108,7 @@ class Executor:
             try:
                 os.fchmod(log, 0o600)
                 self.url, self.secret = "http://127.0.0.1:%d" % port, secret
+                self.client = SandboxClient(self.url, secret)
                 self.proc = subprocess.Popen(
                     [self.python, "-B", "-m", "sandbox.executor", "--host", "127.0.0.1", "--port", str(port),
                      "--watch-stdin"],
@@ -132,14 +135,13 @@ class Executor:
         return self.proc is not None and self.proc.poll() is None
 
     def health(self, timeout=15.0):
-        """Its /v1/health, or None when it does not answer."""
-        if not self.alive() or not self.url:
+        """Its /v1/health, fresh, through `client`; None when it does not answer."""
+        client = self.client
+        if not self.alive() or client is None:
             return None
-        req = urllib.request.Request(self.url + "/v1/health", headers={"Authorization": "Bearer " + self.secret})
         try:
-            with _DIRECT.open(req, timeout=timeout) as r:
-                data = json.loads(r.read() or b"{}")
-        except (OSError, ValueError, http.client.HTTPException):
+            data = client.request("GET", "/v1/health", timeout=timeout)
+        except (SandboxUnavailable, http.client.HTTPException):
             return None
         return data if isinstance(data, dict) else None
 

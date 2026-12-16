@@ -181,6 +181,9 @@ class StatusTest(Base):
         m.prepare()
         self.assertTrue(done.wait(30))
         self.assertEqual([(e["state"], e["reason"]) for e in ended], [("failed", "network")])
+        calls = self.argvs()
+        build = max(i for i, c in enumerate(calls) if c[0] == "build")
+        self.assertIn(["image", "inspect", "--format", "{{.Id}}", NAMES["fakenet"]], calls[build:])  # re-read at its end
         img = m.status()["image"]
         self.assertEqual((img["state"], img["reason"], img["step"], img["step_name"]), ("failed", "network", 1, "fakenet"))
         self.assertEqual(m.status()["executor"]["state"], "off")
@@ -255,6 +258,12 @@ class ExecutorTest(Base):
                                "source_hash": SOURCE_HASH})
         self.assertEqual(set(rec["images"]), set(NAMES.values()))
 
+        # nothing is building: DELETE neither cancels nor waits
+        with mock.patch.object(m._prep, "cancel") as cancel, mock.patch.object(m._prep, "join") as join:
+            self.assertEqual(m.cancel_prepare()["image"]["state"], "ready")
+        cancel.assert_not_called()
+        join.assert_not_called()
+
     def test_executor_env_holds_no_key(self):
         from klass_app import sandbox_exec
         self.docker()
@@ -278,7 +287,7 @@ class ExecutorTest(Base):
         self.assertEqual(kw["stdin"], subprocess.PIPE)
         env = kw["env"]
         sb = os.path.join(d, "sandbox")
-        want = {"PYTHONPATH": ENGINE, "SANDBOX_SECRET": ex.secret, "SANDBOX_ISOLATION": "per-run",
+        want = {"PYTHONPATH": ENGINE, "PYTHONNOUSERSITE": "1", "SANDBOX_SECRET": ex.secret, "SANDBOX_ISOLATION": "per-run",
                 "SANDBOX_OWNER": owner_of(d), "SANDBOX_DOCKER": self.docker_path, "SANDBOX_MAX_SESSIONS": "2",
                 "SANDBOX_IMAGE": NAMES["sandbox"], "SANDBOX_OFFICE_IMAGE": NAMES["office"],
                 "FAKENET_IMAGE": NAMES["fakenet"], "FAKENET_CA_DIR": os.path.join(sb, "ca"),
@@ -487,13 +496,115 @@ class ExecutorTest(Base):
         first = m.executor
         self.kill_later(first)
         first.proc.kill()
-        wait_for(lambda: m.executor is not None and m.executor is not first and m.ready(), 30, "the restart")
+        wait_for(lambda: len(readies) == 2, 30, "the restart")
+        self.assertTrue(m.ready())
+        self.assertIsNot(m.executor, first)
         self.kill_later(m.executor)
-        self.assertEqual(len(readies), 2)
         last = m.executor
         m.stop()
         self.assertFalse(last.alive())
         self.assertFalse(m._thread.is_alive())
+
+    def test_a_proxy_does_not_come_between_engine_and_executor(self):
+        """HTTP_PROXY (or a macOS system proxy) at a dead port: ready() and the client the runs get both work, on the
+        same transport, and the secret never goes to the proxy."""
+        import socket
+        import urllib.request
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            dead = s.getsockname()[1]
+        env = {k: v for k, v in os.environ.items() if k.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+        env.update(HTTP_PROXY="http://127.0.0.1:%d" % dead, http_proxy="http://127.0.0.1:%d" % dead)
+        for p in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(urllib.request, "_opener", None)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.docker()
+        d = self.data()
+        self.ready_images(d)
+        m = self.manager(d)
+        m.tick()
+        self.assertTrue(m.ready())
+        self.kill_later(m.executor)
+        c = m.client()
+        h = c.health(fresh=True)
+        self.assertTrue(h["ok"], h)
+        self.assertEqual(sorted(h["tools"]), TOOLS)
+        self.assertTrue(m.executor.health()["ok"])
+
+    def test_executor_that_stops_answering_is_restarted_once_then_failed(self):
+        from klass_app import sandbox_manager
+
+        class Hung:
+            """An executor that runs; `answering` False makes its health time out, as a hung process's would."""
+            made = []
+
+            def __init__(self, *args):
+                self.url, self.secret, self.answering, self.stopped = "http://127.0.0.1:9", "s", True, False
+                self.client = SandboxClient(self.url, self.secret)
+                self.pid = self.returncode = None
+                self.health_timeouts = []
+                Hung.made.append(self)
+
+            def start(self, timeout=30.0, keep_log=False):
+                return self.health()
+
+            def alive(self):
+                return not self.stopped
+
+            def health(self, timeout=15.0):
+                self.health_timeouts.append(timeout)
+                if not self.answering or self.stopped:
+                    return None
+                return {"ok": True, "tools": TOOLS, "images": {n: "sha256:x" for n in NAMES.values()}}
+
+            def stop(self, wait=10.0):
+                self.stopped = True
+
+        self.docker()
+        d = self.data()
+        self.ready_images(d)
+        with mock.patch.object(sandbox_manager, "Executor", Hung):
+            m = sandbox_manager.SandboxManager(SimpleNamespace(data_dir=d), health_timeout=0.5)
+            self.addCleanup(m.stop)
+            readies, losts = [], []
+            m.on_ready(lambda: readies.append(1))
+            m.on_lost(lambda: losts.append(1))
+            m.tick()
+            self.assertTrue(m.ready())
+            first = Hung.made[0]
+            self.assertIs(m.client(), first.client)
+
+            # Docker away: the executor is not asked, so it is not restarted (the lost sandbox is told as usual)
+            self.edit(lambda s: s.update(down=True))
+            m.tick()
+            m.tick()
+            m.tick()
+            self.edit(lambda s: s.update(down=False))
+            m.tick()
+            self.assertEqual((len(Hung.made), first.stopped, len(readies), len(losts)), (1, False, 2, 1))
+
+            first.answering = False
+            m.tick()
+            self.assertEqual(m.status()["executor"]["state"], "starting")  # one check without an answer
+            self.assertFalse(first.stopped)
+            m.tick()  # the second: stopped, restarted
+            self.assertTrue(first.stopped)
+            self.assertEqual(len(Hung.made), 2)
+            self.assertTrue(m.ready())
+            self.assertEqual(m.status()["executor"], {"state": "ready", "reason": None})
+            self.assertEqual((len(readies), len(losts)), (3, 2))
+            self.assertIn(0.5, first.health_timeouts)
+
+            second = Hung.made[1]
+            second.answering = False
+            m.tick()
+            m.tick()
+            self.assertTrue(second.stopped)
+            st = m.status()["executor"]
+            self.assertEqual(st, {"state": "failed", "reason": "the executor stopped answering"})
+            m.tick()
+            self.assertEqual(len(Hung.made), 2)  # no third start
+            self.assertEqual(len(losts), 3)  # each silence: two failed checks in a row while armed
 
     def test_stop_stops_the_executor(self):
         self.docker()

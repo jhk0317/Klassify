@@ -23,6 +23,7 @@ INTERVAL = 5.0
 IMAGE_TTL = 30.0
 OFF_URL = "http://127.0.0.1:9"  # the discard port: nothing answers, so every execution call is "unavailable"
 LOST_AFTER = 2  # failed checks in a row
+UNANSWERED_AFTER = 2  # checks in a row an executor that runs, with Docker ready, gives no answer: then it is restarted
 TERMINAL = ("done", "failed", "cancelled")
 
 
@@ -48,11 +49,11 @@ def _created(docker, name):
 class SandboxManager:
     """See the module docstring. Uses ctx.data_dir only."""
 
-    def __init__(self, ctx, interval=INTERVAL, image_ttl=IMAGE_TTL):
+    def __init__(self, ctx, interval=INTERVAL, image_ttl=IMAGE_TTL, health_timeout=15.0):
         self.data_dir = ctx.data_dir
         self.engine_dir = ENGINE_DIR
         self.python = sys.executable  # the bundled Python in the packaged app
-        self.interval, self.image_ttl = interval, image_ttl
+        self.interval, self.image_ttl, self.health_timeout = interval, image_ttl, health_timeout
         self.owner = owner_for(self.data_dir)
         self.source_hash = seed.sandbox_source_hash()
         self.tag = self.source_hash[:12]
@@ -75,6 +76,7 @@ class SandboxManager:
         self._healthy = False
         self._armed = False   # on_lost may fire: the executor became ready since the last on_lost
         self._fails = 0
+        self._unanswered = 0  # checks in a row the running executor gave no answer while Docker was ready
         self._client = None
         self._callbacks = {"ready": [], "lost": [], "prepare_end": []}
 
@@ -196,7 +198,7 @@ class SandboxManager:
     def cancel_prepare(self):
         with self._lock:
             prep = self._prep
-        if prep is not None:
+        if prep is not None and prep.snapshot()["state"] == "building":
             prep.cancel()
             try:
                 prep.join(3.0)  # the cancel lands at once: answer with it
@@ -302,17 +304,23 @@ class SandboxManager:
                 return
             ex = self._exec
         alive = ex is not None and ex.alive()
-        h = ex.health() if alive and det["state"] == "ready" else None
+        asked = alive and det["state"] == "ready"
+        h = ex.health(timeout=self.health_timeout) if asked else None
+        hung = False
         with self._lock:
             if self._stopped or self._pending is not None or self._exec is not ex:
                 return
+            self._unanswered = self._unanswered + 1 if asked and h is None else 0
+            if asked and self._unanswered >= UNANSWERED_AFTER:
+                hung, alive = True, False  # stopped below and restarted, on the same allowance as a death
             if ex is not None and not alive:
                 self._exec = self._client = None
-                self._died_locked(exit_reason(ex.returncode))
+                self._unanswered = 0
+                self._died_locked("the executor stopped answering" if hung else exit_reason(ex.returncode))
             self._note_health_locked(alive and _healthy(h), events)
             start = self._begin_start_locked()
         if ex is not None and not alive:
-            ex.stop()  # closes its stdin pipe; it has exited already
+            ex.stop()  # closes its stdin pipe (it has exited, or it cleans up and exits; else it is killed)
         if start is not None:
             self._finish_start(start[0], start[1], events)
 
@@ -368,7 +376,7 @@ class SandboxManager:
             self._pending = None
             keep = err is None and not self._stopped
             if keep:
-                self._exec, self._client = ex, SandboxClient(ex.url, ex.secret)
+                self._exec, self._client = ex, ex.client
                 self._note_health_locked(_healthy(h), events)
             elif not self._stopped:
                 self._died_locked(err)  # a start that fails counts as a death
@@ -385,14 +393,15 @@ class SandboxManager:
             traceback.print_exc(file=sys.stderr)
 
     def _prepare_finished(self, prep, snap):
-        """In the Prepare's thread, once: re-read the images, tell on_prepare_end, start the executor after done."""
+        """In the Prepare's thread, once: re-read the images (however it ended), tell on_prepare_end, and after done
+        start the executor."""
         with self._lock:
             if self._prep_ended is prep:
                 return
-            docker = self._docker
+            docker, stopped = self._docker, self._stopped
         done = snap["state"] == "done"
         try:
-            if done and docker:
+            if docker and not stopped:
                 self._refresh_images(docker)
         finally:  # settled even if the re-read failed: the image state must not stay "building"
             with self._lock:
