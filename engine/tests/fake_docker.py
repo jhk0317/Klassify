@@ -10,7 +10,8 @@ State keys (all optional; DEFAULTS below):
   server          the `.Server` object `docker version` prints
   info            the object `docker info` prints
   images          {name: id}; `build` adds, `image rm` removes
-  build_log, build_seconds, build_exit ({tag: code}), run_stdout, run_exit
+  build_log, build_seconds (each a value, or {tag: value} with "" as the fallback), build_exit ({tag: code}),
+  run_stdout, run_stderr, run_exit.  `build` records its --label values into image_meta[tag]["Labels"].
   image_meta      {name: {Created, Size, Labels}}; missing fields get defaults
   containers      [{"id", "name", "labels": {k: v}}]; networks likewise ([{"name", "labels"}])
   calls_file      path; every argv is appended as one JSON array per line
@@ -45,6 +46,7 @@ DEFAULTS = {
     "build_exit": {},
     "run_stdout": PEM_KEY + PEM_CERT,
     "run_exit": 0,
+    "run_stderr": "",
     "containers": [],
     "networks": [],
     "image_meta": {},
@@ -110,6 +112,21 @@ def _image_id(tag):
 
 class _BadFormat(Exception):
     pass
+
+
+def _per_tag(value, tag, default):
+    if isinstance(value, dict):
+        return value.get(tag, value.get("", default))
+    return value
+
+
+def _labels_of(args):
+    out = {}
+    for i, a in enumerate(args):
+        if a == "--label" and i + 1 < len(args):
+            k, _, v = args[i + 1].partition("=")
+            out[k] = v
+    return out
 
 
 def _flag(args, *names):
@@ -220,18 +237,20 @@ def _dispatch(argv, st):
         return 0
     if cmd == "build":
         tag = _flag(rest, "-t")
-        out.write(st["build_log"])
+        out.write(_per_tag(st["build_log"], tag, ""))
         out.flush()
-        time.sleep(float(st["build_seconds"]))  # not under the lock
+        time.sleep(float(_per_tag(st["build_seconds"], tag, 0)))  # not under the lock
         code = int(st["build_exit"].get(tag, 0))
         if code == 0 and tag:
             with _locked():
                 cur = _load()
                 cur["images"][tag] = _image_id(tag)
+                cur["image_meta"].setdefault(tag, {})["Labels"] = _labels_of(rest)
                 _save(cur)
         return code
     if cmd == "run":
         out.write(st["run_stdout"])
+        sys.stderr.write(st["run_stderr"])
         return int(st["run_exit"])
     if cmd == "image" and rest:
         sub, rest = rest[0], rest[1:]

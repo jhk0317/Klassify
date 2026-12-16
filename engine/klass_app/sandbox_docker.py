@@ -33,6 +33,15 @@ def find_docker(env, packaged):
     return None
 
 
+def docker_env():
+    """The minimal environment every docker call gets: PATH plus the variables that pick the daemon."""
+    env = {"PATH": os.environ.get("PATH", "")}
+    for key in ("HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    return env
+
+
 def _result(state, error="", **kw):
     out = {"state": state, "version": None, "os": None, "arch": None, "mem_bytes": None, "cpus": None, "error": error[:300]}
     out.update(kw)
@@ -44,10 +53,7 @@ def detect(docker, run=subprocess.run):
     unsupported: the daemon is not Linux. ready otherwise."""
     if docker is None:
         return _result("missing")
-    env = {"PATH": os.environ.get("PATH", "")}
-    for key in ("HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+    env = docker_env()
 
     def ask(fmt, what):
         try:
