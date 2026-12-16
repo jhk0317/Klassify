@@ -2,11 +2,11 @@
 
 A monitor thread looks every 5 s (`tick`): Docker, through a 10 s cache (spec 5: `docker version` and `docker info` run
 at most every 10 s); the images, at most every 30 s (their status takes up to nine docker calls); then the executor,
-alive and answering. It starts the executor once Docker and the images are
-ready, restarts it once if it dies (a second death leaves it `failed`), and tells the batch runner through callbacks
-when the sandbox becomes ready, when it is lost, when a prepare ends, and when the executor ends `failed`. The routes
-read the snapshot the monitor keeps and never wait on the daemon, except for one detection before the monitor's first
-pass.
+alive and answering. It starts the executor once Docker and the images are ready, restarts it once if it dies (a second
+death leaves it `failed`), and tells the batch runner through callbacks when the sandbox becomes ready, when it is
+lost, when a prepare ends, and when it will not become ready by itself (the executor ends `failed`, or Docker stops).
+The routes read the snapshot the monitor keeps and never wait on the daemon, except for one detection before the
+monitor's first pass.
 """
 import os
 import subprocess
