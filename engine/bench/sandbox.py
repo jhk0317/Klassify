@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import ipaddress
 import json
 import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .toolkit import ToolError
@@ -28,6 +30,9 @@ HEALTH_TTL = 60
 CALL_TIMEOUT = 120
 BUSY_WAIT = 120  # seconds a call waits for a free session while the executor is at its session limit
 BUSY_POLL = 2
+# An executor on this machine (the desktop app's, on 127.0.0.1) is reached directly: an HTTP_PROXY or a macOS system
+# proxy would otherwise see every call and the bearer secret, and answer for an executor it cannot reach.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 EXECUTION_TOOLS = ("exec_container", "run_macro", "run_notebook_cell", "run_shell")
 ABSENT = "the sandbox is not set up on this computer"
 
@@ -36,6 +41,16 @@ class SandboxUnavailable(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status  # the executor's HTTP status, when it answered
+
+
+def _loopback(url):
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class SandboxClient:
@@ -49,8 +64,9 @@ class SandboxClient:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"Authorization": "Bearer " + self.secret, "Content-Type": "application/json"})
+        open_ = _DIRECT.open if _loopback(self.url) else urllib.request.urlopen  # other hosts keep their proxies
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with open_(req, timeout=timeout) as r:
                 return json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             try:

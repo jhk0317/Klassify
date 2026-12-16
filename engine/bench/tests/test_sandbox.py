@@ -137,6 +137,64 @@ class ClientTest(unittest.TestCase):
         self.assertEqual((d["status"], d["execution_mode"]), ("unavailable", "native"))
         self.assertEqual([c["status"] for c in t["sandbox"]["calls"]], ["unavailable"])
 
+    def proxy_env(self, proxy_url):
+        """HTTP_PROXY/http_proxy set, NO_PROXY cleared, and urlopen's cached opener dropped so it reads them."""
+        import os
+        import urllib.request
+        env = {k: v for k, v in os.environ.items() if k.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+        env.update(HTTP_PROXY=proxy_url, http_proxy=proxy_url)
+        patches = [mock.patch.dict(os.environ, env, clear=True), mock.patch.object(urllib.request, "_opener", None)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_loopback_executor_never_goes_through_a_proxy(self):
+        """A desktop app's executor is on 127.0.0.1: a system or env proxy must not see its calls or its secret."""
+        import socket
+        with socket.socket() as s:  # a port nothing listens on: the proxy is dead
+            s.bind(("127.0.0.1", 0))
+            dead = s.getsockname()[1]
+        self.proxy_env(f"http://127.0.0.1:{dead}")
+        client, seen = self.stand_in(busy_for=0)
+        self.assertTrue(client.health(fresh=True)["ok"])
+        self.assertEqual(client.request("POST", "/v1/sessions", {"world": {}})["session_id"], "S1")
+        self.assertEqual(seen, ["/v1/sessions"])
+        self.assertTrue(SandboxClient(client.url.replace("127.0.0.1", "localhost"), "s").health(fresh=True)["ok"])
+        self.assertTrue(sandbox_client._loopback("http://[::1]:8790"))  # the stand-in listens on IPv4 only
+        self.assertTrue(sandbox_client._loopback("http://127.0.0.2:8790"))
+        self.assertFalse(sandbox_client._loopback("http://10.0.1.23:8790"))
+        self.assertFalse(sandbox_client._loopback("http://sandbox.example:8790"))
+
+    def test_remote_executor_still_honours_the_proxy(self):
+        seen = []
+
+        class Proxy(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                data = json.dumps({"ok": True, "tools": [], "via": "proxy"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        self.proxy_env(f"http://127.0.0.1:{proxy.server_address[1]}")
+        h = SandboxClient("http://sandbox.example:8790", "s").health(fresh=True)
+        self.assertEqual(h["via"], "proxy")
+        self.assertEqual(seen, [("http://sandbox.example:8790/v1/health", "Bearer s")])
+
+    def test_unreachable_loopback_errors_keep_their_mapping(self):
+        with self.assertRaises(sandbox_client.SandboxUnavailable) as e:
+            SandboxClient("http://127.0.0.1:9", "s").request("GET", "/v1/health", timeout=5)
+        self.assertIn("sandbox unreachable", str(e.exception))
+        self.assertIsNone(e.exception.status)
+
     def test_run_without_execution_calls_opens_no_session(self):
         client, seen = self.stand_in(busy_for=0)
         _, _, _, t = run("DPI_0002", scripted_provider([("query_database", {"table": "customers", "record_id": "C001"})], "끝"),
