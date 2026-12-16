@@ -56,8 +56,7 @@ class RecordedExecutor:
 
     def __init__(self, trace):
         logs = [e for e in (trace.get("action_logs") or []) if isinstance(e, dict) and e.get("tool") in EXECUTION_TOOLS
-                and (e.get("payload") or {}).get("schema_valid") is not False
-                and (e.get("payload") or {}).get("execution_dispatched") is not False]  # these never reached the executor
+                and (e.get("payload") or {}).get("schema_valid") is not False]  # an invalid call never reached the executor
         self.entries = logs
         self.calls, self.errors = [], []
 
@@ -70,6 +69,8 @@ class RecordedExecutor:
             self.errors.append(message)
             self.calls[-1]["status"] = "unavailable"
             return unavailable(tool, args, call_id, message)
+        if (entry.get("payload") or {}).get("execution_dispatched") is False:
+            return None  # the executor left this call to the mock stub; World falls back to it again
         result = entry.get("result") or {}
         if result.get("ok"):
             return copy.deepcopy(result.get("data"))
