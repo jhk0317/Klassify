@@ -1,7 +1,6 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from "electron";
 import { dirname, join } from "path";
 import { prepareEngine } from "./bootstrap";
-import { dockerStatus } from "./docker";
 import { EngineStartError, startEngine, type EngineHandle } from "./engine";
 import { runtimePaths } from "./paths";
 import { createHandlers, registerIpc } from "./ipc";
@@ -93,7 +92,6 @@ app.whenReady().then(() => {
       return engine.request(method, path, body);
     },
     secrets,
-    dockerStatus,
     dataDir,
     openPath: (p) => shell.openPath(p),
     openExternal: (u) => shell.openExternal(u),

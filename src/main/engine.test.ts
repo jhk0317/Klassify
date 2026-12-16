@@ -86,8 +86,22 @@ describe("engineEnv", () => {
   it("drops it in a packaged build, so the user's key can only go to OpenRouter", () => {
     const env = engineEnv(base, true);
     expect("KLASS_OPENROUTER_BASE_URL" in env).toBe(false);
-    expect(env.PATH).toBe("/bin");
+    expect(env.PATH?.startsWith("/bin:")).toBe(true);
     expect(base.KLASS_OPENROUTER_BASE_URL).toBe("http://127.0.0.1:9/v1"); // the input is left alone
+  });
+
+  it("adds the tool directories to PATH and passes the Docker settings through", () => {
+    const env = engineEnv({ ...base, HOME: "/Users/me", DOCKER_CONTEXT: "colima", DOCKER_HOST: "unix:///x.sock" }, true);
+    const dirs = (env.PATH ?? "").split(":");
+    expect(dirs[0]).toBe("/bin");
+    for (const d of ["/opt/homebrew/bin", "/usr/local/bin", "/Users/me/.docker/bin"]) expect(dirs).toContain(d);
+    expect([env.DOCKER_CONTEXT, env.DOCKER_HOST, env.HOME]).toEqual(["colima", "unix:///x.sock", "/Users/me"]);
+  });
+
+  it("drops KLASS_DOCKER in a packaged build and keeps it unpackaged", () => {
+    const withDocker = { ...base, KLASS_DOCKER: "/tmp/evil/docker" };
+    expect("KLASS_DOCKER" in engineEnv(withDocker, true)).toBe(false);
+    expect(engineEnv(withDocker, false).KLASS_DOCKER).toBe("/tmp/evil/docker");
   });
 
   it("engineEnv for a packaged app sets PYTHONNOUSERSITE and drops PYTHONHOME", () => {

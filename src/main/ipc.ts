@@ -1,7 +1,7 @@
 // What the renderer may ask of main. Keys flow in (to the keychain and the engine), never back out.
 import type { IpcMain } from "electron";
 
-export const ALLOWED_PATHS = ["/v1/health", "/v1/endpoints", "/v1/experiments", "/v1/probes", "/v1/models/list", "/v1/sets", "/v1/batches", "/v1/results"];
+export const ALLOWED_PATHS = ["/v1/health", "/v1/endpoints", "/v1/experiments", "/v1/probes", "/v1/models/list", "/v1/sets", "/v1/batches", "/v1/results", "/v1/sandbox"];
 export const RENDERER_SECRETS = ["openrouter", "lambda", "huggingface"] as const;
 const DOCKER_GUIDE_URL = "https://docs.docker.com/get-started/get-docker/";
 const METHODS = new Set(["GET", "POST", "DELETE"]);
@@ -11,7 +11,6 @@ type EngineCall = (method: string, path: string, body?: unknown) => Promise<{ st
 export interface Deps {
   engine: EngineCall;
   secrets: { set(n: string, v: string | null): unknown; has(n: string): boolean; get(n: string): string | undefined };
-  dockerStatus(): Promise<{ available: boolean; version?: string }>;
   dataDir: string;
   openPath(p: string): Promise<string>;
   openExternal(url: string): Promise<void>;
@@ -62,7 +61,6 @@ export function createHandlers(d: Deps) {
     async secretsStatus() {
       return Object.fromEntries(RENDERER_SECRETS.map((n) => [n, d.secrets.has(n)])) as Record<(typeof RENDERER_SECRETS)[number], boolean>;
     },
-    dockerStatus: () => d.dockerStatus(),
     async dataDir() {
       return d.dataDir;
     },
@@ -82,7 +80,6 @@ export function registerIpc(ipcMain: IpcMain, h: Handlers, getState: () => unkno
   ipcMain.handle("endpoints:connect", (_e, input: ConnectInput) => h.endpointsConnect(input));
   ipcMain.handle("secrets:set", (_e, name: string, value: string | null) => h.secretsSet(name, value));
   ipcMain.handle("secrets:status", () => h.secretsStatus());
-  ipcMain.handle("docker:status", () => h.dockerStatus());
   ipcMain.handle("app:dataDir", () => h.dataDir());
   ipcMain.handle("app:openDataDir", () => h.openDataDir());
   ipcMain.handle("app:openDockerGuide", () => h.openDockerGuide());

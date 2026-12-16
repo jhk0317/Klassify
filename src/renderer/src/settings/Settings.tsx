@@ -76,7 +76,14 @@ export function Settings() {
 
   useEffect(() => {
     refresh();
-    window.klass.dockerStatus().then(setDocker);
+    // Temporary: Task 11 replaces this section with the sandbox card.
+    window.klass.api("GET", "/v1/sandbox").then(
+      (r) => {
+        const d = (r.json as { docker?: { state?: string; version?: string | null } } | null)?.docker;
+        setDocker(d?.state === "ready" ? { available: true, version: d.version ?? undefined } : { available: false });
+      },
+      () => setDocker({ available: false }),
+    );
     window.klass.dataDir().then(setDataDir);
     getHealth().then(setHealth, () => undefined);
   }, []);

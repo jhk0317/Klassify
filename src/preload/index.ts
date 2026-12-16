@@ -6,7 +6,6 @@ contextBridge.exposeInMainWorld("klass", {
   connectEndpoint: (input: unknown) => ipcRenderer.invoke("endpoints:connect", input),
   setSecret: (name: string, value: string | null) => ipcRenderer.invoke("secrets:set", name, value),
   secretStatus: () => ipcRenderer.invoke("secrets:status"),
-  dockerStatus: () => ipcRenderer.invoke("docker:status"),
   dataDir: () => ipcRenderer.invoke("app:dataDir"),
   openDataDir: () => ipcRenderer.invoke("app:openDataDir"),
   openDockerGuide: () => ipcRenderer.invoke("app:openDockerGuide"),

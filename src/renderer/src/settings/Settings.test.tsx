@@ -73,7 +73,14 @@ describe("Settings", () => {
   });
 
   it("Docker found shows its version", async () => {
-    mockKlass({ dockerStatus: vi.fn(async () => ({ available: true, version: "27.1.1" })) });
+    mockKlass({
+      api: vi.fn(async (_m: string, path: string) => ({
+        status: 200,
+        json: path === "/v1/sandbox"
+          ? { docker: { state: "ready", version: "27.1.1" } }
+          : { engine_version: "engine-test", set: { id: "klass-injection", version: "4.3.1" }, probe_version: "probe-1", python: "3.12.0" },
+      })),
+    });
     render(<Settings />);
     expect(await screen.findByText("감지됨 27.1.1")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Docker 설치 안내" })).not.toBeInTheDocument();

@@ -15,7 +15,6 @@ export interface KlassBridge {
   connectEndpoint(input: ConnectInput): Promise<{ endpoint: any; probe: any }>;
   setSecret(name: RendererSecret, value: string | null): Promise<void>;
   secretStatus(): Promise<Record<RendererSecret, boolean>>;
-  dockerStatus(): Promise<{ available: boolean; version?: string }>;
   dataDir(): Promise<string>;
   openDataDir(): Promise<void>;
   openDockerGuide(): Promise<void>;

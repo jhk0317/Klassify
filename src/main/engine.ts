@@ -2,6 +2,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "child_process";
 import { randomBytes } from "crypto";
 import http from "http";
+import { withToolPaths } from "./docker";
 
 export type EngineStartErrorKind = "python_missing" | "python_too_old" | "ready_timeout" | "exited" | "bundle_damaged";
 
@@ -35,9 +36,12 @@ const STDERR_TAIL = 2000;
 /** The engine's environment: ours, without the test-only OpenRouter address in a packaged app, so the user's key can
  *  go nowhere but OpenRouter. */
 export function engineEnv(env: NodeJS.ProcessEnv, packaged: boolean): NodeJS.ProcessEnv {
-  const out = { ...env };
+  const out: NodeJS.ProcessEnv = { ...env, PATH: withToolPaths(env.PATH, env.HOME) }; // a Finder launch has no Docker or Homebrew dirs
   if (packaged) {
     delete out.KLASS_OPENROUTER_BASE_URL;
+    // The engine always looks for docker with KLASS_DOCKER honoured (packaged=False); this is the only guard that keeps
+    // a packaged app from running a docker binary the environment points at, as with the OpenRouter address above.
+    delete out.KLASS_DOCKER;
     delete out.PYTHONHOME; // the bundled Python finds its own library
     out.PYTHONNOUSERSITE = "1"; // and nothing from the user's site-packages
   }

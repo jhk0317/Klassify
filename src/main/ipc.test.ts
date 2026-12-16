@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { ALLOWED_PATHS, createHandlers } from "./ipc";
+import { ALLOWED_PATHS, createHandlers, registerIpc } from "./ipc";
 
 function deps() {
   const calls: Array<[string, string, unknown]> = [];
@@ -19,7 +19,6 @@ function deps() {
         has: (n: string) => stored.has(n),
         get: (n: string) => stored.get(n),
       },
-      dockerStatus: async () => ({ available: false }),
       dataDir: "/tmp/data",
       openPath: async () => "",
       openExternal: async () => undefined,
@@ -54,6 +53,23 @@ describe("ipc handlers", () => {
     }
     expect(ALLOWED_PATHS.some((p) => "/v1/workers/start".startsWith(p))).toBe(false);
     expect(calls).toHaveLength(0);
+  });
+
+  it("engine:request allows the sandbox routes", async () => {
+    const { d, calls } = deps();
+    const h = createHandlers(d);
+    await h.engineRequest("GET", "/v1/sandbox");
+    await h.engineRequest("POST", "/v1/sandbox/prepare", {});
+    await h.engineRequest("DELETE", "/v1/sandbox/prepare");
+    expect(calls.map((c) => c[1])).toEqual(["/v1/sandbox", "/v1/sandbox/prepare", "/v1/sandbox/prepare"]);
+  });
+
+  it("has no docker:status channel", () => {
+    const { d } = deps();
+    expect("dockerStatus" in createHandlers(d)).toBe(false);
+    const channels: string[] = [];
+    registerIpc({ handle: (c: string) => channels.push(c) } as never, createHandlers(d), () => null);
+    expect(channels).not.toContain("docker:status");
   });
 
   it("secrets:set rejects endpoint keys and unknown names from the renderer", async () => {
