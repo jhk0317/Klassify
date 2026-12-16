@@ -83,12 +83,12 @@ export interface SetSummary {
   set_id: string; version: string; cases: number; arms: Record<ArmType, number>;
   harms: Array<{ code: HarmCode; cases: number } & Record<ArmType, number>>;
   vectors: Record<string, number>; judge: string;
-  conditions: { temperature: number; max_steps: number; trials: number }; sandbox: string;
+  conditions: { temperature: number; max_steps: number; trials: number }; sandbox: { mode: "absent" | "prepare" | "ready"; docker_version: string | null };
 }
 export const getSet = () => call<SetSummary>("GET", "/v1/sets/current");
 export const startBatch = (expId: string, harms: string[] | null) =>
   call<{ batch_id: string }>("POST", `/v1/experiments/${expId}/batches`, { harms });
-export type BatchAction = "pause" | "resume" | "cancel";
+export type BatchAction = "pause" | "resume" | "cancel" | "without_sandbox";
 export const controlBatch = (batchId: string, action: BatchAction) =>
   call<{ status: string }>("POST", `/v1/batches/${batchId}/${action}`);
 

@@ -117,10 +117,10 @@ export function StepSets({ experimentId }: { experimentId: string }) {
             <Fact label={s.labels.conditions}>
               {s.conditions(set.conditions.temperature, set.conditions.max_steps, set.conditions.trials)}
             </Fact>
-            <Fact label={s.labels.sandbox}>{set.sandbox === "absent" ? s.sandboxNone : set.sandbox}</Fact>
+            <Fact label={s.labels.sandbox}>{set.sandbox.mode === "absent" ? s.sandboxNone : set.sandbox.mode === "ready" ? s.sandboxReady(set.sandbox.docker_version ?? "") : s.sandboxPrepare}</Fact>
           </dl>
         </div>
-        {set.sandbox === "absent" && (
+        {set.sandbox.mode === "absent" && (
           <p className="sets-sub sets-notice sig"><Mark state="error" />{s.noSandbox}</p>
         )}
       </section>

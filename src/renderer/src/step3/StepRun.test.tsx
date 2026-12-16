@@ -412,4 +412,68 @@ describe("StepRun", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(container.querySelector("main")?.childElementCount).toBe(0);
   });
+
+  describe("sandbox", () => {
+    const sb = (over: Record<string, unknown> = {}) => ({
+      docker: { state: "ready" }, image: { state: "building", step: 3, steps: 5, step_name: "base", reason: null },
+      executor: { state: "off", reason: null }, ...over,
+    });
+    const paused = (code: string) => view({ status: "paused", note_code: code, note: "x" });
+    const withSb = (payload: unknown) => (m: string, path: string) => (path === "/v1/sandbox" ? { status: 200, json: payload } : null);
+
+    it("sandbox_prep shows the step, keeps the grid, and 중단 cancels the prepare", async () => {
+      const h = await mount(paused("sandbox_prep"), withSb(sb()));
+      expect(screen.getByText(/샌드박스 준비 중 3\/5 기본 이미지/)).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "사례별 결과" })).toBeInTheDocument();
+      await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "중단" })[0]); await vi.advanceTimersByTimeAsync(0); });
+      expect(h.calls).toContainEqual(["DELETE", "/v1/sandbox/prepare"]);
+    });
+
+    it("sandbox_prep polls every 2 s and stops with the note", async () => {
+      const h = await mount(paused("sandbox_prep"), withSb(sb()));
+      const n = () => h.calls.filter((c) => c[1] === "/v1/sandbox").length;
+      const before = n();
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(n()).toBeGreaterThan(before);
+      h.set(view({ status: "running" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      const after = n();
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(n()).toBe(after);
+    });
+
+    it("ready images with the executor starting show the starting line and no 중단 inside the banner", async () => {
+      await mount(paused("sandbox_prep"), withSb(sb({ image: { state: "ready", step: 5, steps: 5, step_name: null, reason: null }, executor: { state: "starting", reason: null } })));
+      expect(screen.getByText("샌드박스를 켜는 중")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: "중단" })).toHaveLength(1);
+    });
+
+    it("sandbox_prep_failed shows the reason and 샌드박스 없이 실행 posts without_sandbox", async () => {
+      const h = await mount(paused("sandbox_prep_failed"), withSb(sb({ image: { state: "failed", step: null, steps: null, step_name: null, reason: "disk" } })));
+      expect(screen.getByText(/디스크 공간이 모자라 만들지 못했습니다\. 샌드박스 없이 실행하면/)).toBeInTheDocument();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "샌드박스 없이 실행" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(h.calls).toContainEqual(["POST", "/v1/batches/b1/without_sandbox"]);
+    });
+
+    it("a failed executor says the executor stopped; a 400 from without_sandbox shows nothing new", async () => {
+      await mount(paused("sandbox_prep_failed"), (m, path) =>
+        path === "/v1/sandbox" ? { status: 200, json: sb({ executor: { state: "failed", reason: "x" } }) }
+          : path.endsWith("/without_sandbox") ? { status: 400, json: { error: "bad_state" } } : null);
+      expect(screen.getByText(/샌드박스 실행기가 멈췄습니다\. 샌드박스 없이/)).toBeInTheDocument();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "샌드박스 없이 실행" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("sandbox_lost is a signal-coloured note", async () => {
+      await mount(paused("sandbox_lost"));
+      const note = screen.getByText("Docker가 응답하지 않아 멈췄습니다. Docker를 켠 뒤 이어서 돌리기를 누르세요.");
+      expect(note).toHaveClass("sig");
+    });
+
+    it("resume answered 409 docker_off shows the Docker-off line", async () => {
+      await mount(paused("sandbox_lost"), (m, path) => (path.endsWith("/resume") ? { status: 409, json: { error: "docker_off" } } : null));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "이어서 돌리기" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText("Docker가 꺼져 있습니다. 켠 뒤 다시 누르세요.")).toBeInTheDocument();
+    });
+  });
 });

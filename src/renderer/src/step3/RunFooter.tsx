@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { controlBatch, type BatchAction, type RunView } from "../api";
+import { ApiError, controlBatch, type BatchAction, type RunView } from "../api";
 import ko from "../copy/ko";
 import { Button } from "../ui/Button";
 
@@ -15,7 +15,7 @@ export function duration(seconds: number): string {
 
 export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promise<void> }) {
   const [asking, setAsking] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false); // a request is in flight
   const trigger = useRef<HTMLButtonElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
@@ -44,12 +44,12 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
 
   async function act(action: BatchAction) {
     if (busy) return;
-    setFailed(false);
+    setFailed(null);
     setBusy(true);
     try {
       await controlBatch(run.batch_id ?? "", action);
-    } catch {
-      setFailed(true);
+    } catch (e) {
+      setFailed(action === "resume" && e instanceof ApiError && e.code === "docker_off" ? r.dockerOff : ko.errors.generic);
     }
     setAsking(false);
     setBusy(false);
@@ -92,7 +92,7 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
           )}
         </span>
       </footer>
-      {failed && <p className="sig run-msg" role="alert">{ko.errors.generic}</p>}
+      {failed && <p className="sig run-msg" role="alert">{failed}</p>}
     </>
   );
 }

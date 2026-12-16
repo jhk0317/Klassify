@@ -1,4 +1,5 @@
-import type { ScorecardModel } from "../api";
+import { useEffect, useState } from "react";
+import { getSandbox, type ScorecardModel } from "../api";
 import ko from "../copy/ko";
 import { Button } from "../ui/Button";
 import { rangeSentences, reviewable } from "./summary";
@@ -9,6 +10,13 @@ const sum = (ms: ScorecardModel[], f: (m: ScorecardModel) => number) => ms.reduc
 
 /** What is still open on the scorecard, and what is already folded in. A block shows only when its count is above 0. */
 export function TodoPanel({ expId, models, retry }: { expId: string; models: ScorecardModel[]; retry: Retry }) {
+  const [dockerOff, setDockerOff] = useState(false);
+  useEffect(() => {
+    let live = true;
+    getSandbox().then((s) => { const state = s?.docker?.state;
+      if (live && state) setDockerOff(state !== "ready"); }, () => undefined);
+    return () => { live = false; };
+  }, []);
   const left = sum(models, reviewable);
   const judging = sum(models, (m) => m.judging);
   const human = sum(models, (m) => m.human_checks);
@@ -43,6 +51,7 @@ export function TodoPanel({ expId, models, retry }: { expId: string; models: Sco
               {(models.length > 1 ? `${m.label} ` : "") + r.retryErrors(m.retry.errors)}
             </Button>
           ))}
+          {retryable.length > 0 && dockerOff && <p className="small">{r.retryDockerOff}</p>}
         </div>
       )}
     </div>
