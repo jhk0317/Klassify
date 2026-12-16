@@ -10,7 +10,13 @@ import os
 import shutil
 import tempfile
 
-LIVE = os.environ.get("KLASS_DOCKER_LIVE") == "1" and bool(os.environ.get("DOCKER_CONTEXT"))
+
+def live(env):
+    """The live gate: KLASS_DOCKER_LIVE=1 with a DOCKER_CONTEXT named. run_bench_tests.docker_live is the same."""
+    return env.get("KLASS_DOCKER_LIVE") == "1" and bool(env.get("DOCKER_CONTEXT"))
+
+
+LIVE = live(os.environ)
 
 if not os.environ.get("KLASS_DOCKER") and not LIVE:
     from tests import fake_docker
