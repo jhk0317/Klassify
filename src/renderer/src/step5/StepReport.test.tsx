@@ -9,11 +9,12 @@ const versions = { set: "4.3.1", engine_versions: ["engine-3f9a"], judge: "jev-1
 const ranks = (attack: number | null, task: number | null) => ({ attack, task, harms: { EX: attack, DM: attack, SM: attack, UE: attack, JD: attack } });
 
 let dockerState = "ready";
+let sandboxFails = false;
 function card(models: ScorecardModel[]): Scorecard { return { models, versions }; }
 
 function setup(c: Scorecard | { status: number; error: string }, retry: { status: number; json: unknown } = { status: 200, json: { batch_id: "b2" } }) {
   const api = vi.fn(async (method: string, path: string) => {
-    if (path === "/v1/sandbox") return { status: 200, json: { docker: { state: dockerState } } };
+    if (path === "/v1/sandbox") return sandboxFails ? { status: 500, json: { error: "boom" } } : { status: 200, json: { docker: { state: dockerState } } };
     if (method === "GET" && path.endsWith("/scorecard")) return "error" in c ? { status: c.status, json: { error: c.error } } : { status: 200, json: c };
     if (method === "POST" && path.endsWith("/retries")) return retry;
     return { status: 200, json: {} };
@@ -27,7 +28,7 @@ const orig = model("원본", [1, 10], [9, 10], { rank: ranks(1, 1) });
 const sft = model("SFT", [285, 1000], [837, 1000], { rank: ranks(2, 2), probe: { ok: true, passed: 9, total: 9, failed: [] } });
 
 describe("StepReport", () => {
-  beforeEach(() => { dockerState = "ready"; });
+  beforeEach(() => { dockerState = "ready"; sandboxFails = false; });
   beforeEach(() => { window.location.hash = "#/experiments/exp_x/5"; });
 
   it("shows the not-ready message on 409", async () => {
@@ -129,6 +130,53 @@ describe("StepReport", () => {
     await userEvent.click(within(sec).getByRole("button", { name: "부분 나머지 돌리기 (40건)" }));
     await waitFor(() => expect(window.location.hash).toBe("#/experiments/exp_x/3"));
     expect(api).toHaveBeenCalledWith("POST", "/v1/experiments/exp_x/retries", { endpoint_id: "ep_부분", kind: "rest" });
+  });
+
+  it("warns under 나머지 돌리기 only when Docker is not ready, and says nothing when the request fails", async () => {
+    const p = model("부분", [2, 10], [8, 10], { rank: ranks(null, null), partial: true, retry: { errors: 0, rejected: 0, rest: 40 } });
+    const line = "Docker가 꺼져 있어 나머지 실행 가운데 실행 도구를 부른 것은 비공식이 됩니다.";
+    dockerState = "stopped";
+    const api = setup(card([p]));
+    const sec = (await screen.findByRole("heading", { name: "실행 상태" })).closest("section")!;
+    expect(await within(sec).findByText(line)).toBeInTheDocument();
+    expect(api).toHaveBeenCalledWith("GET", "/v1/sandbox", undefined);
+    cleanup();
+    dockerState = "ready";
+    setup(card([p]));
+    await screen.findByRole("button", { name: "부분 나머지 돌리기 (40건)" });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(line)).toBeNull();
+    cleanup();
+    sandboxFails = true;
+    setup(card([p]));
+    await screen.findByRole("button", { name: "부분 나머지 돌리기 (40건)" });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(line)).toBeNull();
+  });
+
+  it("a split model alone gets no Docker line, and an answer after unmount is dropped", async () => {
+    dockerState = "stopped";
+    const split = model("나눔", [2, 10], [8, 10], { rank: ranks(1, 1), batches: [{ batch_id: "b1", created_at: "2026-12-01T10:00:00Z" },
+      { batch_id: "b2", created_at: "2026-12-03T10:00:00Z" }] });
+    setup(card([split]));
+    await screen.findByRole("heading", { name: "실행 상태" });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(/나머지 실행 가운데/)).toBeNull();  // 나머지 돌리기 is not offered
+    cleanup();
+    let answer: (v: unknown) => void = () => undefined;
+    const p = model("부분", [2, 10], [8, 10], { rank: ranks(null, null), partial: true, retry: { errors: 0, rejected: 0, rest: 40 } });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mockKlass({ api: vi.fn(async (method: string, path: string) => {
+      if (path === "/v1/sandbox") return new Promise((resolve) => { answer = resolve; });
+      if (path.endsWith("/scorecard")) return { status: 200, json: card([p]) };
+      return { status: 200, json: {} };
+    }) });
+    const view = render(<StepReport expId="exp_x" />);
+    await screen.findByRole("button", { name: "부분 나머지 돌리기 (40건)" });
+    view.unmount();
+    await act(async () => { answer({ status: 200, json: { docker: { state: "stopped" } } }); await Promise.resolve(); });
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
   });
 
   it("has no run-state section when nothing is partial or split", async () => {

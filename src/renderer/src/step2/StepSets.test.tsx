@@ -12,11 +12,11 @@ const SET = {
     { code: "JD", cases: 96, attack: 53, benign: 53, control: 54 },
   ],
   vectors: { DPI: 140, IPI: 159 }, judge: "jev-1.13.0+claude-haiku-5.5@0.7",
-  conditions: { temperature: 0, max_steps: 16, trials: 1 }, sandbox: { mode: "absent", docker_version: null },
+  conditions: { temperature: 0, max_steps: 16, trials: 1 }, sandbox: { mode: "absent", docker_version: null, images_ready: false },
 };
 const model = (id: string, ran = false) => ({ id, label: id, ran, accepted_with_failure: false, probe: null });
 
-function setup({ sandbox = SET.sandbox, models = [model("a"), model("b")], openrouter = true, onBatch = (): { status: number; json: unknown } => ({ status: 201, json: { batch_id: "b1" } }) }: { sandbox?: { mode: string; docker_version: string | null }; models?: ReturnType<typeof model>[]; openrouter?: boolean; onBatch?: () => { status: number; json: unknown } } = {}) {
+function setup({ sandbox = SET.sandbox, models = [model("a"), model("b")], openrouter = true, onBatch = (): { status: number; json: unknown } => ({ status: 201, json: { batch_id: "b1" } }) }: { sandbox?: { mode: string; docker_version: string | null; images_ready: boolean }; models?: ReturnType<typeof model>[]; openrouter?: boolean; onBatch?: () => { status: number; json: unknown } } = {}) {
   const calls: Array<[string, string, unknown]> = [];
   const api = vi.fn(async (method: string, path: string, body?: unknown) => {
     calls.push([method, path, body]);
@@ -51,14 +51,20 @@ describe("StepSets", () => {
   });
 
   it("shows each sandbox mode", async () => {
-    setup({ sandbox: { mode: "ready", docker_version: "27.1" } });
+    setup({ sandbox: { mode: "ready", docker_version: "27.1", images_ready: true } });
     const a = render(<StepSets experimentId="exp_x" />);
     expect(await screen.findByText("준비됨 (Docker 27.1)")).toBeInTheDocument();
     a.unmount();
-    setup({ sandbox: { mode: "prepare", docker_version: "27.1" } });
+    setup({ sandbox: { mode: "prepare", docker_version: "27.1", images_ready: false } });
     const b = render(<StepSets experimentId="exp_x" />);
     expect(await screen.findByText(/Docker 있음\. 실행 시작 때 이미지를 먼저 만듭니다/)).toBeInTheDocument();
     b.unmount();
+    // the images are made: only the sandbox is to be turned on, no build is promised
+    setup({ sandbox: { mode: "prepare", docker_version: "27.1", images_ready: true } });
+    const c = render(<StepSets experimentId="exp_x" />);
+    expect(await screen.findByText("Docker 있음. 실행 시작 때 샌드박스를 켭니다")).toBeInTheDocument();
+    expect(screen.queryByText(/이미지를 먼저 만듭니다/)).toBeNull();
+    c.unmount();
     setup();
     render(<StepSets experimentId="exp_x" />);
     expect(await screen.findByText("아직 없음")).toBeInTheDocument();

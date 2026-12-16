@@ -1,4 +1,5 @@
-import { ApiError, cancelPrepare, controlBatch, type Sandbox } from "../api";
+import { useRef, useState } from "react";
+import { cancelPrepare, controlBatch, type Sandbox } from "../api";
 import ko from "../copy/ko";
 import { PageHead } from "../ui/PageHead";
 import { Mark } from "../ui/Mark";
@@ -22,20 +23,29 @@ function lead(status: string, n: number, judging: number): string {
   }
 }
 
+const DOCKER_OFF: Record<string, string> = {
+  missing: ko.settings.dockerMissing, stopped: ko.settings.dockerStopped, unsupported: ko.settings.dockerUnsupported,
+};
+
+/** Why the sandbox could not be prepared, as it stands now: Docker first, then the executor, then the images. */
 function failedWhy(s: Sandbox | null): string {
+  const docker = s?.docker?.state;
+  if (docker && docker !== "ready") return DOCKER_OFF[docker] ?? ko.settings.dockerStopped;
   if (s?.executor?.state === "failed") return r.executorStopped;
   return ko.settings.imageFailed[s?.image?.reason ?? "other"] ?? ko.settings.imageFailed.other;
 }
 
+/** The batch waits while its sandbox is prepared: nothing to act on, so the plain note style. 준비 중단 stops the
+ *  prepare only; the footer's 중단 cancels the batch. */
 function PrepBanner({ sandbox }: { sandbox: Sandbox | null }) {
   const building = sandbox?.image?.state === "building";
   const text = building && sandbox
     ? r.prep(sandbox.image.step ?? 0, sandbox.image.steps ?? 0, ko.settings.stepNames[sandbox.image.step_name ?? ""] ?? "")
     : r.prepStarting;
   return (
-    <p className="sig run-note" role="status">
+    <p className="run-note" role="status">
       {text}
-      {building && <> <Button onClick={() => { void cancelPrepare().catch(() => undefined); }}>{r.cancel}</Button></>}
+      {building && <> <Button onClick={() => { void cancelPrepare().catch(() => undefined); }}>{r.cancelPrep}</Button></>}
     </p>
   );
 }
@@ -45,9 +55,22 @@ export function StepRun({ experimentId }: { experimentId: string }) {
   const { run, error, refresh } = useRun(experimentId);
   const code = run && run.status === "paused" ? run.note_code : null;
   const sandbox = useSandbox(code);
+  const [busy, setBusy] = useState(false); // a 샌드박스 없이 실행 request is in flight
+  const sending = useRef(false); // the same, read synchronously: one press sends one request
+  const [refused, setRefused] = useState(false);
   async function withoutSandbox() {
-    try { await controlBatch(run?.batch_id ?? "", "without_sandbox"); } catch (e) { if (!(e instanceof ApiError)) throw e; }
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setRefused(false);
+    try {
+      await controlBatch(run?.batch_id ?? "", "without_sandbox");
+    } catch {
+      setRefused(true); // a 400 (the engine no longer offers it) or any other failure
+    }
     await refresh();
+    sending.current = false;
+    setBusy(false);
   }
   if (!run) {
     // A first poll that failed is said out loud; the next poll replaces it. While loading the page stays empty.
@@ -63,8 +86,10 @@ export function StepRun({ experimentId }: { experimentId: string }) {
       </main>
     );
   }
+  const failed = code === "sandbox_prep_failed";
+  const offer = failed && run.without_sandbox; // the engine's check: a batch that already ran keeps its sandbox
   const note = code === "sandbox_prep" ? null
-    : code === "sandbox_prep_failed" ? r.notes.sandbox_prep_failed(failedWhy(sandbox))
+    : failed ? (offer ? r.notes.sandbox_prep_failed : r.notes.sandbox_prep_failed_resume)(failedWhy(sandbox))
     : code ? r.notes[code] ?? r.notes.other : null;
   const template = gridTemplate(run.layout);
   return (
@@ -74,9 +99,10 @@ export function StepRun({ experimentId }: { experimentId: string }) {
       {note && (
         <p className="sig run-note" role="status">
           {note}
-          {code === "sandbox_prep_failed" && <> <Button onClick={() => { void withoutSandbox().catch(() => undefined); }}>{r.withoutSandbox}</Button></>}
+          {offer && <> <Button disabled={busy} onClick={() => { void withoutSandbox(); }}>{r.withoutSandbox}</Button></>}
         </p>
       )}
+      {failed && refused && <p className="sig run-msg" role="alert">{ko.errors.generic}</p>}
       {run.judge_note && (
         <p className="sig run-note" role="status">
           {r.judgeNote[run.judge_note] ?? r.judgeNote.other}

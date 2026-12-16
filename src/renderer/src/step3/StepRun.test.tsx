@@ -22,7 +22,7 @@ function view(over: Partial<RunView> = {}): RunView {
       "DM-a3/attack": ["wait", null, false],
     } as Cells }],
     progress: { done: 4, total: 20 }, remaining_seconds: 750,
-    spend: { model_usd: 1.2, judge_usd: 0.034, unpriced: [] }, unofficial: 0, log: [], judge_note: null,
+    spend: { model_usd: 1.2, judge_usd: 0.034, unpriced: [] }, unofficial: 0, log: [], judge_note: null, without_sandbox: false,
     ...over,
   };
 }
@@ -421,12 +421,16 @@ describe("StepRun", () => {
     const paused = (code: string) => view({ status: "paused", note_code: code, note: "x" });
     const withSb = (payload: unknown) => (m: string, path: string) => (path === "/v1/sandbox" ? { status: 200, json: payload } : null);
 
-    it("sandbox_prep shows the step, keeps the grid, and 중단 cancels the prepare", async () => {
+    it("sandbox_prep shows the step in the plain note style, keeps the grid, and 준비 중단 cancels the prepare", async () => {
       const h = await mount(paused("sandbox_prep"), withSb(sb()));
-      expect(screen.getByText(/샌드박스 준비 중 3\/5 기본 이미지/)).toBeInTheDocument();
+      const banner = screen.getByText(/샌드박스 준비 중 3\/5 기본 이미지/);
+      expect(banner).toHaveClass("run-note");
+      expect(banner).not.toHaveClass("sig");  // nothing to act on: not the signal colour
       expect(screen.getByRole("region", { name: "사례별 결과" })).toBeInTheDocument();
-      await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "중단" })[0]); await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getAllByRole("button", { name: "중단" })).toHaveLength(1);  // the footer's, which cancels the batch
+      await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: "준비 중단" })); await vi.advanceTimersByTimeAsync(0); });
       expect(h.calls).toContainEqual(["DELETE", "/v1/sandbox/prepare"]);
+      expect(h.calls.filter((c) => c[1].endsWith("/cancel"))).toHaveLength(0);
     });
 
     it("sandbox_prep polls every 2 s and stops with the note", async () => {
@@ -442,31 +446,76 @@ describe("StepRun", () => {
       expect(n()).toBe(after);
     });
 
-    it("ready images with the executor starting show the starting line and no 중단 inside the banner", async () => {
+    it("ready images with the executor starting show the starting line and no 준비 중단", async () => {
       await mount(paused("sandbox_prep"), withSb(sb({ image: { state: "ready", step: 5, steps: 5, step_name: null, reason: null }, executor: { state: "starting", reason: null } })));
-      expect(screen.getByText("샌드박스를 켜는 중")).toBeInTheDocument();
+      expect(screen.getByText("샌드박스를 켜는 중")).not.toHaveClass("sig");
+      expect(screen.queryByRole("button", { name: "준비 중단" })).toBeNull();
       expect(screen.getAllByRole("button", { name: "중단" })).toHaveLength(1);
     });
 
-    it("sandbox_prep_failed shows the reason and 샌드박스 없이 실행 posts without_sandbox", async () => {
-      const h = await mount(paused("sandbox_prep_failed"), withSb(sb({ image: { state: "failed", step: null, steps: null, step_name: null, reason: "disk" } })));
-      expect(screen.getByText(/디스크 공간이 모자라 만들지 못했습니다\. 샌드박스 없이 실행하면/)).toBeInTheDocument();
-      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "샌드박스 없이 실행" })); await vi.advanceTimersByTimeAsync(0); });
-      expect(h.calls).toContainEqual(["POST", "/v1/batches/b1/without_sandbox"]);
-    });
+    const failed = (allowed: boolean) => view({ status: "paused", note_code: "sandbox_prep_failed", note: "x", without_sandbox: allowed });
+    const diskFailed = withSb(sb({ image: { state: "failed", step: null, steps: null, step_name: null, reason: "disk" } }));
 
-    it("a failed executor says the executor stopped; a 400 from without_sandbox shows nothing new", async () => {
-      await mount(paused("sandbox_prep_failed"), (m, path) =>
-        path === "/v1/sandbox" ? { status: 200, json: sb({ executor: { state: "failed", reason: "x" } }) }
-          : path.endsWith("/without_sandbox") ? { status: 400, json: { error: "bad_state" } } : null);
-      expect(screen.getByText(/샌드박스 실행기가 멈췄습니다\. 샌드박스 없이/)).toBeInTheDocument();
-      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "샌드박스 없이 실행" })); await vi.advanceTimersByTimeAsync(0); });
+    it("sandbox_prep_failed shows the reason and 샌드박스 없이 실행 posts without_sandbox once per press", async () => {
+      let answer: (v: unknown) => void = () => undefined;
+      const h = await mount(failed(true), (m, path) => (path.endsWith("/without_sandbox")
+        ? new Promise((resolve) => { answer = resolve; }) as unknown as { status: number; json: unknown } : diskFailed(m, path)));
+      expect(screen.getByText(/디스크 공간이 모자라 만들지 못했습니다\. 샌드박스 없이 실행하면/)).toHaveClass("sig");
+      const button = screen.getByRole("button", { name: "샌드박스 없이 실행" });
+      await act(async () => { fireEvent.click(button); fireEvent.click(button); await vi.advanceTimersByTimeAsync(0); });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+      expect(h.calls.filter((c) => c[1] === "/v1/batches/b1/without_sandbox")).toEqual([["POST", "/v1/batches/b1/without_sandbox"]]);
+      const runs = h.calls.filter((c) => c[1].endsWith("/run")).length;
+      await act(async () => { answer({ status: 200, json: { status: "queued" } }); await vi.advanceTimersByTimeAsync(0); });
+      expect(h.calls.filter((c) => c[1].endsWith("/run")).length).toBeGreaterThan(runs);  // refreshed
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
-    it("sandbox_lost is a signal-coloured note", async () => {
+    it("a batch that cannot run without the sandbox says to resume, with no button", async () => {
+      await mount(failed(false), diskFailed);
+      const note = screen.getByText("디스크 공간이 모자라 만들지 못했습니다. Docker와 이미지를 확인한 뒤 이어서 돌리기를 누르세요.");
+      expect(note).toHaveClass("sig");
+      expect(screen.queryByRole("button", { name: "샌드박스 없이 실행" })).toBeNull();
+      expect(screen.queryByText(/샌드박스 없이 실행하면/)).toBeNull();
+    });
+
+    it("a 400 from without_sandbox refreshes and says so inline; a failed executor is named", async () => {
+      const h = await mount(failed(true), (m, path) =>
+        path === "/v1/sandbox" ? { status: 200, json: sb({ image: { state: "ready", step: 5, steps: 5, step_name: null, reason: null }, executor: { state: "failed", reason: "x" } }) }
+          : path.endsWith("/without_sandbox") ? { status: 400, json: { error: "bad_state" } } : null);
+      expect(screen.getByText(/샌드박스 실행기가 멈췄습니다\. 샌드박스 없이/)).toBeInTheDocument();
+      const runs = h.calls.filter((c) => c[1].endsWith("/run")).length;
+      h.set(failed(false));  // the engine refused: the refreshed view no longer offers it
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "샌드박스 없이 실행" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(h.calls.filter((c) => c[1].endsWith("/run")).length).toBeGreaterThan(runs);
+      expect(screen.getByRole("alert")).toHaveTextContent("요청을 처리하지 못했습니다. 잠시 뒤 다시 누르세요.");
+      expect(screen.queryByRole("button", { name: "샌드박스 없이 실행" })).toBeNull();
+      expect(screen.getByText(/샌드박스 실행기가 멈췄습니다\. Docker와 이미지를 확인한 뒤/)).toBeInTheDocument();
+    });
+
+    it("any other failure of without_sandbox says so too", async () => {
+      const h = setup(failed(true), diskFailed);
+      h.api.mockImplementation(async (method: string, path: string) => {
+        h.calls.push([method, path]);
+        if (path.endsWith("/without_sandbox")) throw new Error("ipc gone");
+        return diskFailed(method, path) ?? { status: 200, json: failed(true) };
+      });
+      render(<StepRun experimentId="exp_x" />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "샌드박스 없이 실행" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByRole("alert")).toHaveTextContent("요청을 처리하지 못했습니다. 잠시 뒤 다시 누르세요.");
+      expect(screen.getByRole("button", { name: "샌드박스 없이 실행" })).toBeEnabled();  // it can be pressed again
+    });
+
+    it("Docker that stopped is the reason given", async () => {
+      await mount(failed(false), withSb(sb({ docker: { state: "stopped" }, image: { state: "ready", step: 5, steps: 5, step_name: null, reason: null } })));
+      expect(screen.getByText("Docker가 꺼져 있습니다. Docker와 이미지를 확인한 뒤 이어서 돌리기를 누르세요.")).toBeInTheDocument();
+    });
+
+    it("sandbox_lost is a signal-coloured note that does not blame Docker alone", async () => {
       await mount(paused("sandbox_lost"));
-      const note = screen.getByText("Docker가 응답하지 않아 멈췄습니다. Docker를 켠 뒤 이어서 돌리기를 누르세요.");
+      const note = screen.getByText("Docker나 샌드박스가 응답하지 않아 멈췄습니다. Docker를 확인한 뒤 이어서 돌리기를 누르세요.");
       expect(note).toHaveClass("sig");
     });
 
