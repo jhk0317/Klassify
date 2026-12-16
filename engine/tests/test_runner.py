@@ -566,6 +566,48 @@ class SandboxBatchTest(RunnerBase):
         self.assertEqual(len(self.wait_done(ctx3, bid)), 5)
         self.assertEqual(ctx3.store.batch(bid)["spec"]["app"]["sandboxes"], [rec, rec2])
 
+    def test_a_queued_docker_batch_waits_for_its_sandbox_at_boot(self):
+        """Spec 8.6: when the engine comes back, a "docker" batch does not start before the executor is ready, whether
+        it was running (RESTARTED) or still queued behind another when the app quit. An "absent" one runs as in 5a."""
+        data = data_dir_with_seed()
+        rec = sandbox_record("a")
+        fake = FakeSandbox.ready_with(rec)
+        ctx = self.sandboxed(fake, data)
+        running = self.run_batch(ctx, "fake-slow", TWO_ROWS)
+        wait_for(lambda: ctx.store.batch_runs(running, status="running"), "a run to be in flight")
+        queued = self.run_batch(ctx, "fake-slow", TWO_ROWS)
+        fake.docker_state, fake.is_ready = "missing", False
+        absent = self.run_batch(ctx, "fake-final", TWO_ROWS)
+        self.assertEqual([ctx.store.batch(b)["status"] for b in (queued, absent)], ["queued", "queued"])
+        self.assertEqual([ctx.store.batch(b)["spec"]["sandbox"] for b in (queued, absent)], ["docker", "absent"])
+        ctx.close()
+
+        off = FakeSandbox("stopped")  # Docker is off at the next boot: both "docker" batches stay paused
+        ctx2 = self.sandboxed(off, data)
+        for b in (running, queued):
+            self.assertEqual((ctx2.store.batch(b)["status"], ctx2.store.batch(b)["note"]), ("paused", RESTARTED))
+        self.assertEqual(len(self.wait_done(ctx2, absent)), 5)  # the "absent" one ran, as in 5a
+        self.stays_paused(ctx2, queued)
+        self.assertEqual((ctx2.store.batch(running)["status"], ctx2.store.count_batch_runs(running, "running")),
+                         ("paused", 0))
+        ctx2.close()
+
+        fake3 = FakeSandbox("ready", "ready")  # Docker and the images are ready; the executor is starting
+        ctx3 = self.sandboxed(fake3, data)
+        for b in (running, queued):
+            self.assertEqual(self.note(ctx3, b), ("paused", "sandbox_prep"))
+        self.stays_paused(ctx3, queued)
+        self.assertEqual((ctx3.store.batch(running)["status"], ctx3.store.count_batch_runs(running, "running")),
+                         ("paused", 0))
+        rec2 = sandbox_record("b")
+        fake3.become_ready(rec2)
+        fake3.fire("ready")
+        for b in (running, queued):
+            self.assertIn(ctx3.store.batch(b)["status"], ("queued", "running", "done"))
+        for b in (running, queued):
+            self.assertEqual(len(self.wait_done(ctx3, b)), 5)
+            self.assertEqual(ctx3.store.batch(b)["spec"]["app"]["sandboxes"], [rec, rec2])
+
     def test_a_hold_from_the_last_session_is_only_paused(self):
         """The app quit while a batch waited for its sandbox: it comes back paused, and resuming prepares again."""
         data = data_dir_with_seed()

@@ -286,9 +286,9 @@ def resume_batch(ctx, batch_id):
 
 
 def run_without_sandbox(ctx, batch_id):
-    """"샌드박스 없이 실행": a paused batch none of whose runs has finished (done or failed) carries on as "absent", its
-    execution calls recorded as unavailable. A batch that already ran with the sandbox cannot (spec 8.6). LookupError
-    for an unknown batch, ValueError otherwise."""
+    """"샌드박스 없이 실행": a paused batch none of whose runs has finished (done or failed) or is still in flight carries
+    on as "absent", its execution calls recorded as unavailable. A batch that already ran with the sandbox cannot (spec
+    8.6), and runs in flight would end under the other mode. LookupError for an unknown batch, ValueError otherwise."""
     if ctx.store.batch(batch_id) is None:
         raise LookupError(batch_id)
     with ctx.batches.cv:
@@ -297,6 +297,9 @@ def run_without_sandbox(ctx, batch_id):
             raise ValueError(f"a {status} batch cannot run without the sandbox")
         if ctx.store.count_batch_runs(batch_id, "done") or ctx.store.count_batch_runs(batch_id, "failed"):
             raise ValueError("a batch that finished a run keeps its sandbox")
+        cur = ctx.batches.cur
+        if (cur is not None and cur.id == batch_id and cur.running) or ctx.store.count_batch_runs(batch_id, "running"):
+            raise ValueError("a batch with runs in flight cannot change its sandbox")
         spec = _live_spec(ctx, batch_id)
         spec["sandbox"] = "absent"
         ctx.store.update_batch(batch_id, spec=spec)
@@ -377,8 +380,9 @@ def _sandbox_lost(ctx):
 
 def start_workers(ctx):
     """Build and start the batch runner and the judge, and the sandbox's monitor. Batches the app paused when it last
-    quit carry on (a "docker" one once its sandbox is ready; with Docker off it stays paused); a batch the user paused
-    stays paused, and so does one that waited for its sandbox (resuming prepares again). A second call does nothing."""
+    quit carry on, and so do the queued ones; a "docker" one only once its sandbox is ready (with Docker off it stays
+    paused). A batch the user paused stays paused, and so does one that waited for its sandbox (resuming prepares
+    again). A second call does nothing."""
     if ctx.sandbox is not None:
         ctx.sandbox.start()  # its own thread: Docker is first looked at after the ready line, never on the boot path
     with _START_LOCK:
@@ -389,6 +393,10 @@ def start_workers(ctx):
         ctx.store.recover_batches()
         for bid in _held(ctx):  # held when the app quit: what it waited on ended with that engine
             ctx.store.update_batch(bid, note=None)
+        for r in ctx.store._all("SELECT batch_id FROM batches WHERE status='queued'", ()):
+            if (ctx.store.batch(r["batch_id"])["spec"] or {}).get("sandbox") == "docker":
+                # queued when the app quit: like a running one, it carries on below once its sandbox is ready (spec 8.6)
+                ctx.store.update_batch(r["batch_id"], status="paused", note=RESTARTED)
         if ctx.sandbox is not None:  # once, here: each handler takes the runner's lock itself
             ctx.sandbox.on_ready(lambda: _sandbox_ready(ctx))
             ctx.sandbox.on_lost(lambda: _sandbox_lost(ctx))
