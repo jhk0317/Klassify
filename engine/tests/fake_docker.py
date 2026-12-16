@@ -11,9 +11,13 @@ State keys (all optional; DEFAULTS below):
   info            the object `docker info` prints
   images          {name: id}; `build` adds, `image rm` removes
   build_log, build_seconds, build_exit ({tag: code}), run_stdout, run_exit
+  image_meta      {name: {Created, Size, Labels}}; missing fields get defaults
   containers      [{"id", "name", "labels": {k: v}}]; networks likewise ([{"name", "labels"}])
   calls_file      path; every argv is appended as one JSON array per line
 """
+import contextlib
+import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -43,6 +47,7 @@ DEFAULTS = {
     "run_exit": 0,
     "containers": [],
     "networks": [],
+    "image_meta": {},
     "calls_file": None,
 }
 
@@ -72,12 +77,59 @@ def _load():
 
 
 def _save(st):
-    with open(_state_path(), "w", encoding="utf-8") as f:
+    """Atomic: readers see the old or the new file, never a partial one."""
+    path = _state_path()
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(st, f)
+    os.replace(tmp, path)
 
 
-def _flag(args, name):
-    return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
+@contextlib.contextmanager
+def _locked():
+    """Serialises read-modify-write across fake invocations (sidecar lock file)."""
+    fd = os.open(_state_path() + ".lock", os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _record_call(path, argv):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, (json.dumps(argv) + "\n").encode("utf-8"))  # one O_APPEND write per line
+    finally:
+        os.close(fd)
+
+
+def _image_id(tag):
+    return "sha256:" + hashlib.sha256(tag.encode("utf-8")).hexdigest()
+
+
+class _BadFormat(Exception):
+    pass
+
+
+def _flag(args, *names):
+    for n in names:
+        if n in args and args.index(n) + 1 < len(args):
+            return args[args.index(n) + 1]
+    return None
+
+
+def _filters(args):
+    out = []
+    for i, a in enumerate(args):
+        val = None
+        if a in ("--filter", "-f") and i + 1 < len(args) and args[i + 1].startswith("label="):
+            val = args[i + 1][len("label="):]
+        elif a.startswith("--filter=label="):
+            val = a[len("--filter=label="):]
+        if val is not None:
+            out.append(val)
+    return out
 
 
 def _label_match(labels, filters):
@@ -88,28 +140,78 @@ def _label_match(labels, filters):
     return True
 
 
-def _filters(args):
+def _render(rows, fmt, table_cols, header):
+    """rows: list of dicts keyed by the Go-template field names. fmt None -> table with header."""
     out = []
-    for i, a in enumerate(args):
-        if a in ("--filter", "-f") and i + 1 < len(args) and args[i + 1].startswith("label="):
-            out.append(args[i + 1][len("label="):])
-        elif a.startswith("--filter=label="):
-            out.append(a[len("--filter=label="):])
+    if fmt is None:
+        out.append("\t".join(header))
+        for r in rows:
+            out.append("\t".join(str(r[c]) for c in table_cols))
+        return out
+    for r in rows:
+        if fmt.startswith("{{json ") and fmt.endswith("}}"):
+            key = fmt[len("{{json "):-2].strip().lstrip(".")
+            if key not in r:
+                raise _BadFormat(fmt)
+            out.append(json.dumps(r[key]))
+        elif fmt.startswith("{{.") and fmt.endswith("}}") and fmt.count("{{") == 1:
+            key = fmt[3:-2]
+            if key not in r:
+                raise _BadFormat(fmt)
+            out.append(str(r[key]))
+        elif fmt == "{{.Repository}}:{{.Tag}}" and "Repository" in r:
+            out.append("%s:%s" % (r["Repository"], r["Tag"]))
+        else:
+            raise _BadFormat(fmt)
     return out
+
+
+def _image_rows(st):
+    rows = []
+    for name, iid in sorted(st["images"].items()):
+        meta = st["image_meta"].get(name, {})
+        repo, _, tag = name.rpartition(":")
+        if not repo:
+            repo, tag = name, "latest"
+        rows.append({"Repository": repo, "Tag": tag, "Name": name, "Id": iid, "ID": iid,
+                     "Created": meta.get("Created", "2026-01-01T00:00:00Z"), "Size": meta.get("Size", 1000000),
+                     "Config.Labels": meta.get("Labels") or {}, "Labels": meta.get("Labels") or {}})
+    return rows
+
+
+def _format_of(rest):
+    """--format/-f value; -f is a filter when its value starts with label=."""
+    for i, a in enumerate(rest):
+        if a == "--format" and i + 1 < len(rest):
+            return rest[i + 1]
+        if a.startswith("--format="):
+            return a[len("--format="):]
+        if a == "-f" and i + 1 < len(rest) and not rest[i + 1].startswith("label="):
+            return rest[i + 1]
+    return None
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     st = _load()
     if st.get("calls_file"):
-        with open(st["calls_file"], "a", encoding="utf-8") as f:
-            f.write(json.dumps(argv) + "\n")
+        _record_call(st["calls_file"], argv)
     if st.get("down"):
         sys.stderr.write("Cannot connect to the Docker daemon at unix:///Users/test/.colima/default/docker.sock. Is the docker daemon running?\n")
         return 1
+    try:
+        return _dispatch(argv, st)
+    except _BadFormat as e:
+        sys.stderr.write("fake docker: unsupported --format %s for %r\n" % (e, argv))
+        return 2
+
+
+def _dispatch(argv, st):
     out = sys.stdout
     cmd = argv[0] if argv else ""
     rest = argv[1:]
+    fmt = _format_of(rest)
+    flt = _filters(rest)
     if cmd == "version":
         out.write(json.dumps(st["server"]) + "\n")
         return 0
@@ -120,12 +222,13 @@ def main(argv=None):
         tag = _flag(rest, "-t")
         out.write(st["build_log"])
         out.flush()
-        time.sleep(float(st["build_seconds"]))
+        time.sleep(float(st["build_seconds"]))  # not under the lock
         code = int(st["build_exit"].get(tag, 0))
         if code == 0 and tag:
-            st = _load()
-            st["images"][tag] = "sha256:" + format(abs(hash(tag)) % (16 ** 12), "012x").ljust(64, "0")
-            _save(st)
+            with _locked():
+                cur = _load()
+                cur["images"][tag] = _image_id(tag)
+                _save(cur)
         return code
     if cmd == "run":
         out.write(st["run_stdout"])
@@ -133,44 +236,55 @@ def main(argv=None):
     if cmd == "image" and rest:
         sub, rest = rest[0], rest[1:]
         if sub == "inspect":
-            name = rest[-1] if rest else ""
-            if name not in st["images"]:
+            name = [a for a in rest if not a.startswith("-") and a != fmt][-1:] or [""]
+            name = name[0]
+            rows = [r for r in _image_rows(st) if r["Name"] == name]
+            if not rows:
                 sys.stderr.write("Error response from daemon: No such image: %s\n" % name)
                 return 1
-            out.write(st["images"][name] + "\n")
+            rows = rows[:1]
+            if fmt is None:
+                out.write(json.dumps([{k: rows[0][k] for k in ("Id", "Created", "Size")}]) + "\n")
+                return 0
+            out.write("\n".join(_render(rows, fmt, None, None)) + "\n")
             return 0
         if sub == "ls":
-            for name in sorted(st["images"]):
-                out.write(name + "\n")
+            rows = [r for r in _image_rows(st) if _label_match(r["Labels"], flt)]
+            lines = _render(rows, fmt, ("Repository", "Tag", "ID"), ("REPOSITORY", "TAG", "IMAGE ID"))
+            out.write("".join(l + "\n" for l in lines))
             return 0
         if sub == "rm":
-            for name in [a for a in rest if not a.startswith("-")]:
-                st["images"].pop(name, None)
-            _save(st)
+            with _locked():
+                cur = _load()
+                for name in [a for a in rest if not a.startswith("-")]:
+                    cur["images"].pop(name, None)
+                _save(cur)
             return 0
     if cmd == "ps":
-        flt = _filters(rest)
-        for c in st["containers"]:
-            if _label_match(c.get("labels", {}), flt):
-                out.write("%s\t%s\n" % (c.get("id", ""), c.get("name", "")))
+        rows = [{"ID": c.get("id", ""), "Names": c.get("name", "")} for c in st["containers"]
+                if _label_match(c.get("labels", {}), flt)]
+        out.write("".join(l + "\n" for l in _render(rows, fmt, ("ID", "Names"), ("CONTAINER ID", "NAMES"))))
         return 0
     if cmd == "network" and rest:
         sub, rest = rest[0], rest[1:]
         if sub == "ls":
-            flt = _filters(rest)
-            for n in st["networks"]:
-                if _label_match(n.get("labels", {}), flt):
-                    out.write(n["name"] + "\n")
+            rows = [{"Name": n["name"], "ID": n.get("id", "net-" + n["name"])} for n in st["networks"]
+                    if _label_match(n.get("labels", {}), flt)]
+            out.write("".join(l + "\n" for l in _render(rows, fmt, ("ID", "Name"), ("NETWORK ID", "NAME"))))
             return 0
         if sub == "rm":
             gone = [a for a in rest if not a.startswith("-")]
-            st["networks"] = [n for n in st["networks"] if n["name"] not in gone]
-            _save(st)
+            with _locked():
+                cur = _load()
+                cur["networks"] = [n for n in cur["networks"] if n["name"] not in gone]
+                _save(cur)
             return 0
     if cmd == "rm":
         gone = [a for a in rest if not a.startswith("-")]
-        st["containers"] = [c for c in st["containers"] if c.get("id") not in gone and c.get("name") not in gone]
-        _save(st)
+        with _locked():
+            cur = _load()
+            cur["containers"] = [c for c in cur["containers"] if c.get("id") not in gone and c.get("name") not in gone]
+            _save(cur)
         return 0
     sys.stderr.write("fake docker: unsupported command %r\n" % (argv,))
     return 2

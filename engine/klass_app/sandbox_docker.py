@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 
 _FALLBACKS = (
@@ -53,7 +54,7 @@ def detect(docker, run=subprocess.run):
             p = run([docker, what, "--format", fmt], capture_output=True, text=True, timeout=10, env=env)
         except FileNotFoundError:
             return None, "missing"
-        except PermissionError as e:
+        except OSError as e:  # PermissionError, exec format error, ...
             return None, "stopped:" + str(e)
         except subprocess.TimeoutExpired:
             return None, "stopped:docker %s timed out" % what
@@ -92,12 +93,12 @@ class Detector:
 
     def __init__(self, docker, ttl=10.0, clock=time.monotonic, run=subprocess.run):
         self.docker, self.ttl, self.clock, self._run = docker, ttl, clock, run
-        self._at = None
-        self._value = None
+        self._lock = threading.Lock()
+        self._cache = None  # (taken_at, value), replaced as one unit
 
     def get(self, fresh=False):
-        now = self.clock()
-        if fresh or self._value is None or now - self._at >= self.ttl:
-            self._value = detect(self.docker, self._run)
-            self._at = now
-        return dict(self._value)
+        with self._lock:
+            now = self.clock()
+            if fresh or self._cache is None or now - self._cache[0] >= self.ttl:
+                self._cache = (now, detect(self.docker, self._run))
+            return dict(self._cache[1])

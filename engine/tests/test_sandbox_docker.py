@@ -137,5 +137,93 @@ class DetectorTest(unittest.TestCase):
         self.assertEqual(n.count("version"), 3)
 
 
+
+class DetectorThreadsTest(unittest.TestCase):
+    def test_concurrent_cold_get_runs_docker_once_and_never_raises(self):
+        import threading
+        import time
+        n, errors = [], []
+
+        class P:
+            returncode, stdout, stderr = 0, json.dumps({"Os": "linux"}), ""
+
+        def run(argv, **kw):
+            n.append(argv[1])
+            time.sleep(0.05)
+            return P()
+        det = sd.Detector("/x/docker", run=run)
+
+        def go():
+            try:
+                det.get()
+            except Exception as e:  # noqa
+                errors.append(e)
+        ts = [threading.Thread(target=go) for _ in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(n.count("version"), 1)
+
+    def test_oserror_is_stopped(self):
+        def boom(*a, **k):
+            raise OSError("Exec format error")
+        self.assertEqual(sd.detect("/x/docker", run=boom)["state"], "stopped")
+
+
+class FakeDockerConcurrencyAndFormatsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = os.path.join(self.tmp.name, "state.json")
+
+    def go(self, *args, **kw):
+        import subprocess
+        env = dict(os.environ, FAKE_DOCKER_STATE=self.state)
+        return subprocess.run([sys.executable, FAKE] + list(args), capture_output=True, text=True, env=env, **kw)
+
+    def test_parallel_builds_keep_every_image_and_calls_stay_whole_lines(self):
+        import subprocess
+        calls = os.path.join(self.tmp.name, "calls.jsonl")
+        fake_docker.install(self.tmp.name, {"calls_file": calls, "build_seconds": 0.2})
+        env = dict(os.environ, FAKE_DOCKER_STATE=self.state)
+        procs = [subprocess.Popen([sys.executable, FAKE, "build", "-t", "img%d:1" % i, "."], stdout=subprocess.DEVNULL, env=env)
+                 for i in range(8)]
+        reads = [self.go("image", "ls", "--format", "{{.Repository}}:{{.Tag}}") for _ in range(10)]
+        for p in procs:
+            self.assertEqual(p.wait(), 0)
+        for r in reads:
+            self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.state) as f:
+            self.assertEqual(len(json.load(f)["images"]), 8)
+        with open(calls) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 18)
+        for l in lines:
+            json.loads(l)
+
+    def test_formats_and_filters(self):
+        fake_docker.install(self.tmp.name, {
+            "images": {"klassify-sandbox:p5b": "sha256:abc"},
+            "image_meta": {"klassify-sandbox:p5b": {"Labels": {"klassify.sandbox": "1"}}},
+            "containers": [{"id": "c1", "name": "klassify-fakenet-x", "labels": {"klass.sandbox": "1"}},
+                           {"id": "c2", "name": "other", "labels": {}}],
+            "networks": [{"name": "klassify-run-x", "labels": {"klass.sandbox": "1"}}, {"name": "bridge", "labels": {}}]})
+        self.assertEqual(self.go("ps", "-a", "--filter", "label=klass.sandbox=1", "--format", "{{.ID}}").stdout, "c1\n")
+        self.assertEqual(self.go("ps", "--format", "{{.Names}}").stdout, "klassify-fakenet-x\nother\n")
+        self.assertEqual(self.go("network", "ls", "--filter", "label=klass.sandbox=1", "--format", "{{.Name}}").stdout, "klassify-run-x\n")
+        self.assertEqual(self.go("image", "ls", "--filter", "label=klassify.sandbox=1", "--format", "{{.Repository}}:{{.Tag}}").stdout, "klassify-sandbox:p5b\n")
+        self.assertEqual(self.go("image", "ls", "--format", "{{.ID}}").stdout, "sha256:abc\n")
+        self.assertEqual(self.go("image", "inspect", "-f", "{{.Id}}", "klassify-sandbox:p5b").stdout, "sha256:abc\n")
+        self.assertEqual(json.loads(self.go("image", "inspect", "-f", "{{json .Config.Labels}}", "klassify-sandbox:p5b").stdout), {"klassify.sandbox": "1"})
+        self.assertEqual(self.go("image", "inspect", "-f", "{{.Size}}", "klassify-sandbox:p5b").returncode, 0)
+        self.assertEqual(self.go("image", "inspect", "-f", "{{.Created}}", "klassify-sandbox:p5b").returncode, 0)
+        r = self.go("ps", "--format", "{{.Status}}")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("unsupported --format", r.stderr)
+        self.assertEqual(self.go("image", "inspect", "-f", "{{.Id}}", "nope").returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
