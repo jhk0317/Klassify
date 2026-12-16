@@ -229,13 +229,17 @@ def run_view(ctx, experiment):
             "spend": {"model_usd": model_usd, "judge_usd": judge_usd,
                       "unpriced": [labels[e] for e in labels if e in finished_ok and e not in priced]},
             "unofficial": unofficial_total, "log": log,
-            "judge_note": ((ctx.judge_note or {}).get("code") if judge_waiting else None)}
+            "judge_note": ((ctx.judge_note or {}).get("code") if judge_waiting else None),
+            "without_sandbox": False}
     if latest is not None:
         counts = store.batch_status_counts([latest["batch_id"]]).get(latest["batch_id"], {})
         total, done = sum(counts.values()), sum(counts.get(s, 0) for s in FINAL_RUN)
-        view.update(status=latest["status"], batch_id=latest["batch_id"], note_code=note_code(latest["note"]),
+        code = note_code(latest["note"])
+        view.update(status=latest["status"], batch_id=latest["batch_id"], note_code=code,
                     note=latest["note"] or None, progress={"done": done, "total": total},
-                    remaining_seconds=_remaining(store, latest, done, counts.get("pending", 0) + counts.get("running", 0)))
+                    remaining_seconds=_remaining(store, latest, done, counts.get("pending", 0) + counts.get("running", 0)),
+                    # whether "샌드박스 없이 실행" is offered: the check the action itself makes
+                    without_sandbox=code == "sandbox_prep_failed" and runner.without_sandbox_allowed(ctx, latest["batch_id"]))
     return view
 
 

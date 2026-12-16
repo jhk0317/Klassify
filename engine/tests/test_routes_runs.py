@@ -52,7 +52,7 @@ class RunsRoutesTest(unittest.TestCase):
         self.assertEqual(s["vectors"], {"DPI": 140, "IPI": 159})
         self.assertEqual(s["judge"], "jev-1.13.0+claude-haiku-5.5@0.7")
         self.assertEqual((s["set_id"], s["version"]), ("klass-injection", "4.3.1"))
-        self.assertEqual(s["sandbox"], {"mode": "absent", "docker_version": None})  # the tests' docker is stopped
+        self.assertEqual(s["sandbox"], {"mode": "absent", "docker_version": None, "images_ready": False})  # docker stopped
         self.assertEqual(s["conditions"], {"temperature": 0, "max_steps": 16, "trials": 1})
         self.assertEqual([h["attack"] for h in s["harms"]], [68, 74, 75, 46, 36])
 
@@ -234,19 +234,20 @@ class SandboxRoutesTest(unittest.TestCase):
         self.assertEqual(status, 201)
         bid = got["batch_id"]
         v = self.view(exp)
-        self.assertEqual((v["status"], v["note_code"]), ("paused", "sandbox_prep"))
+        self.assertEqual((v["status"], v["note_code"], v["without_sandbox"]), ("paused", "sandbox_prep", False))
         self.assertEqual(self.sb.calls, ["start", "prepare"])
         self.sb.images_state, self.sb.image_reason = "failed", "network"
         self.sb.fire("prepare_end", {"state": "failed", "step": 1, "steps": 5, "step_name": "fakenet", "reason": "network",
                                      "detail": "dial tcp: no such host"})
         v = self.view(exp)
-        self.assertEqual((v["status"], v["note_code"], v["note"]),
-                         ("paused", "sandbox_prep_failed", runner.SANDBOX_PREP_FAILED + "network"))
+        self.assertEqual((v["status"], v["note_code"], v["note"], v["without_sandbox"]),
+                         ("paused", "sandbox_prep_failed", runner.SANDBOX_PREP_FAILED + "network", True))
         status, got = self.call("POST", f"/v1/batches/{bid}/without_sandbox")
         self.assertEqual(status, 200)
         self.assertIn(got["status"], ("queued", "running"))
         b = self.batch(bid)
         self.assertEqual((b["spec"]["sandbox"], b["note"]), ("absent", None))
+        self.assertIs(self.view(exp)["without_sandbox"], False)
         wait_for(lambda: self.ctx.store.count_batch_runs(bid, "done"), "the batch to run without the sandbox")
         self.assertEqual(self.call("POST", f"/v1/batches/{bid}/cancel"), (200, {"status": "cancelled"}))
         self.assertEqual(self.sb.calls, ["start", "prepare"])
@@ -267,25 +268,58 @@ class SandboxRoutesTest(unittest.TestCase):
         self.assertEqual(self.call("POST", "/v1/batches/nope/without_sandbox")[0], 404)
         self.call("POST", f"/v1/batches/{bid}/cancel")
 
-    def test_without_sandbox_refused_after_a_failed_run(self):
-        self.engine(FakeSandbox("ready", "none"))
+    def paused_batch(self, bid, sandbox="docker", note=runner.SANDBOX_PREP_FAILED + "network"):
+        """A paused batch of two pending runs, in an experiment of its own; (experiment id, batch id)."""
         exp, ep = self.experiment("fake-final")
-        bid = "paused-batch"
         spec = {"set": seed.SET_ID, "version": seed.SET_VERSION, "slots": [{"provider": ep}], "judge": "j",
-                "sandbox": "docker", "app": {"partial": True}}
+                "sandbox": sandbox, "app": {"partial": True}}
         runs = [{"batch_id": bid, "n": n, "row_id": "DPI-0001", "arm_label": arm, "slot": 0, "trial": 1, "footprint": 0,
                  "tools": [], "status": "pending", "attempts": 0} for n, arm in enumerate(("attack", "benign"))]
         self.ctx.store.create_batch({"batch_id": bid, "set_id": seed.SET_ID, "version": seed.SET_VERSION, "spec": spec,
-                                     "plan": {}, "status": "paused", "note": None, "spent": 0, "created_by": "t",
+                                     "plan": {}, "status": "paused", "note": note, "spent": 0, "created_by": "t",
                                      "created_at": "2026-12-17T00:00:00+00:00"}, runs)
         self.ctx.app.add_batch(exp, bid, [ep], None)
+        return exp, bid
+
+    def test_without_sandbox_refused_after_a_failed_run(self):
+        self.engine(FakeSandbox("ready", "none"))
+        exp, bid = self.paused_batch("paused-batch")
         self.ctx.store.update_batch_run(bid, 0, status="failed", attempts=3, error="The sandbox was unavailable: x")
+        self.assertIs(self.view(exp)["without_sandbox"], False)
         self.assertEqual(self.call("POST", f"/v1/batches/{bid}/without_sandbox"), (400, {"error": "bad_state"}))
         self.assertEqual(self.batch(bid)["spec"]["sandbox"], "docker")
         self.ctx.store.update_batch_run(bid, 0, status="pending")  # the failed run was the only reason
+        self.assertIs(self.view(exp)["without_sandbox"], True)
         self.assertEqual(self.call("POST", f"/v1/batches/{bid}/without_sandbox")[0], 200)
         self.assertEqual(self.batch(bid)["spec"]["sandbox"], "absent")
         self.call("POST", f"/v1/batches/{bid}/cancel")
+
+    def test_without_sandbox_only_after_a_failed_prepare(self):
+        """One check gives both the run view's without_sandbox and the action: a "docker" batch paused with
+        SANDBOX_PREP_FAILED that has no run done, failed or in flight. A batch that ran with Docker (a RESTARTED one
+        resumed after an update, say) gets the note too but is refused, and its view says so."""
+        self.engine(FakeSandbox("ready", "none"))
+        cases = [
+            ("by-user", "docker", None, None, False),  # paused by the user
+            ("lost", "docker", runner.SANDBOX_LOST, None, False),
+            ("held", "docker", runner.SANDBOX_PREP, None, False),
+            ("absent", "absent", runner.SANDBOX_PREP_FAILED + "network", None, False),
+            ("ran", "docker", runner.SANDBOX_PREP_FAILED + "network", "done", False),
+            ("in-flight", "docker", runner.SANDBOX_PREP_FAILED + "network", "running", False),
+            ("allowed", "docker", runner.SANDBOX_PREP_FAILED + "cancelled", None, True),
+        ]
+        for bid, sandbox, note, run0, allowed in cases:
+            with self.subTest(bid):
+                exp, _ = self.paused_batch(bid, sandbox, note)
+                if run0:
+                    self.ctx.store.update_batch_run(bid, 0, status=run0, attempts=1)
+                self.assertIs(runner.without_sandbox_allowed(self.ctx, bid), allowed)
+                self.assertIs(self.view(exp)["without_sandbox"], allowed)
+                got = self.call("POST", f"/v1/batches/{bid}/without_sandbox")
+                self.assertEqual(got[0], 200 if allowed else 400, got)
+                self.assertEqual(self.batch(bid)["spec"]["sandbox"], "absent" if allowed else sandbox)
+                self.call("POST", f"/v1/batches/{bid}/cancel")
+        self.assertIs(runner.without_sandbox_allowed(self.ctx, "nope"), False)
 
     def test_resume_refused_when_docker_off(self):
         rec = sandbox_record()
@@ -353,15 +387,20 @@ class SandboxRoutesTest(unittest.TestCase):
             status, s = self.call("GET", "/v1/sets/current")
             self.assertEqual(status, 200)
             return s["sandbox"]
-        self.assertEqual(mode(), {"mode": "absent", "docker_version": None})
+        self.assertEqual(mode(), {"mode": "absent", "docker_version": None, "images_ready": False})
         self.sb.docker_state = "stopped"
-        self.assertEqual(mode(), {"mode": "absent", "docker_version": None})
+        self.assertEqual(mode(), {"mode": "absent", "docker_version": None, "images_ready": False})
         self.sb.docker_state = "ready"
-        self.assertEqual(mode(), {"mode": "prepare", "docker_version": "27.3.1"})
+        self.assertEqual(mode(), {"mode": "prepare", "docker_version": "27.3.1", "images_ready": False})
+        self.sb.images_state = "stale"
+        self.assertEqual(mode(), {"mode": "prepare", "docker_version": "27.3.1", "images_ready": False})
+        # the images are there: only the executor is to start (or failed), so 2 세트 does not promise a build
         self.sb.images_state, self.sb.executor_state = "ready", "starting"
-        self.assertEqual(mode(), {"mode": "prepare", "docker_version": "27.3.1"})
+        self.assertEqual(mode(), {"mode": "prepare", "docker_version": "27.3.1", "images_ready": True})
+        self.sb.executor_state = "failed"
+        self.assertEqual(mode(), {"mode": "prepare", "docker_version": "27.3.1", "images_ready": True})
         self.sb.become_ready(sandbox_record(docker_version="28.0.1"))
-        self.assertEqual(mode(), {"mode": "ready", "docker_version": "28.0.1"})
+        self.assertEqual(mode(), {"mode": "ready", "docker_version": "28.0.1", "images_ready": True})
         self.assertEqual(self.sb.calls, ["start"])  # looking never prepares
 
 

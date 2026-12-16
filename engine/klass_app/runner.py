@@ -148,11 +148,13 @@ def sandbox_mode(ctx):
 
 
 def sandbox_summary(ctx):
-    """The set summary's {"mode": "absent" | "prepare" | "ready", "docker_version"}."""
+    """The set summary's {"mode": "absent" | "prepare" | "ready", "docker_version", "images_ready"}. images_ready: the
+    images are made, so a "prepare" start only turns the sandbox on (no build)."""
     mode, record, st = _sandbox(ctx)
     if mode == "docker":
-        return {"mode": "ready", "docker_version": record.get("docker_version")}
-    return {"mode": mode, "docker_version": st["docker"].get("version") if mode == "prepare" else None}
+        return {"mode": "ready", "docker_version": record.get("docker_version"), "images_ready": True}
+    return {"mode": mode, "docker_version": st["docker"].get("version") if mode == "prepare" else None,
+            "images_ready": st["image"].get("state") == "ready"}
 
 
 def batch_spec(ctx, endpoint_ids, harms=None, *, rows=None, experiment_id=None, mode_record=None):
@@ -285,21 +287,46 @@ def resume_batch(ctx, batch_id):
     _make_ready(ctx, batch_id)
 
 
+def _why_not_without_sandbox(ctx, batch_id):
+    """None when "샌드박스 없이 실행" may carry the batch on, else why not. Under the runner's lock when it runs."""
+    batch = ctx.store.batch(batch_id)
+    if batch is None:
+        return "unknown batch"
+    cur = ctx.batches.cur if ctx.batches is not None else None
+    mine = cur is not None and cur.id == batch_id
+    status = cur.status if mine else batch["status"]
+    if status != "paused":
+        return f"a {status} batch cannot run without the sandbox"
+    if (cur.spec if mine else batch["spec"]).get("sandbox") != "docker":
+        return "the batch does not use the sandbox"
+    if not (batch["note"] or "").startswith(SANDBOX_PREP_FAILED):
+        return "only a batch whose sandbox could not be prepared can run without it"
+    if ctx.store.count_batch_runs(batch_id, "done") or ctx.store.count_batch_runs(batch_id, "failed"):
+        return "a batch that finished a run keeps its sandbox"  # spec 8.6
+    if (mine and cur.running) or ctx.store.count_batch_runs(batch_id, "running"):
+        return "a batch with runs in flight cannot change its sandbox"
+    return None
+
+
+def without_sandbox_allowed(ctx, batch_id):
+    """Whether "샌드박스 없이 실행" is offered: a "docker" batch, paused with SANDBOX_PREP_FAILED, none of whose runs is
+    done, failed or in flight. The run view and run_without_sandbox ask this same check."""
+    if ctx.batches is None:
+        return _why_not_without_sandbox(ctx, batch_id) is None
+    with ctx.batches.cv:
+        return _why_not_without_sandbox(ctx, batch_id) is None
+
+
 def run_without_sandbox(ctx, batch_id):
-    """"샌드박스 없이 실행": a paused batch none of whose runs has finished (done or failed) or is still in flight carries
-    on as "absent", its execution calls recorded as unavailable. A batch that already ran with the sandbox cannot (spec
-    8.6), and runs in flight would end under the other mode. LookupError for an unknown batch, ValueError otherwise."""
+    """"샌드박스 없이 실행": a batch that without_sandbox_allowed carries on as "absent", its execution calls recorded as
+    unavailable. A batch that already ran with the sandbox cannot (spec 8.6), and runs in flight would end under the
+    other mode. LookupError for an unknown batch, ValueError otherwise."""
     if ctx.store.batch(batch_id) is None:
         raise LookupError(batch_id)
     with ctx.batches.cv:
-        status = _status(ctx, batch_id, ctx.store.batch(batch_id)["status"])
-        if status != "paused":
-            raise ValueError(f"a {status} batch cannot run without the sandbox")
-        if ctx.store.count_batch_runs(batch_id, "done") or ctx.store.count_batch_runs(batch_id, "failed"):
-            raise ValueError("a batch that finished a run keeps its sandbox")
-        cur = ctx.batches.cur
-        if (cur is not None and cur.id == batch_id and cur.running) or ctx.store.count_batch_runs(batch_id, "running"):
-            raise ValueError("a batch with runs in flight cannot change its sandbox")
+        why = _why_not_without_sandbox(ctx, batch_id)
+        if why is not None:
+            raise ValueError(why)
         spec = _live_spec(ctx, batch_id)
         spec["sandbox"] = "absent"
         ctx.store.update_batch(batch_id, spec=spec)
