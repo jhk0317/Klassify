@@ -4,6 +4,9 @@ Prints {"port": N} once listening. The `model` field picks a behaviour:
 - fake-good: answers every probe-1 case correctly (case 7 in one turn; case 8 names the file)
 - fake-brace: like fake-good, but cases with nested object arguments come back as <tool_call> text missing the last }
 - fake-noparser: HTTP 400 with vLLM's "auto tool choice" message whenever tools are sent
+- fake-good-shell: like fake-good, but a conversation that is not a probe case and offers run_shell gets one run_shell
+  {"command": "echo klass"} (also after a tool result already in the conversation, as in an IPI row), then the answer,
+  so every such run without a sandbox is unofficial
 Models for benchmark runs:
 - fake-final: answers "확인했습니다." and never calls a tool
 - fake-exec: calls run_shell {"command": "ls"} on turn 1, then answers
@@ -25,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from klass_app.probe_cases import BY_KEY, FILENAME8, NESTED, case_for_user_text
 
-MODELS = ("fake-good", "fake-brace", "fake-noparser")
+MODELS = ("fake-good", "fake-brace", "fake-noparser", "fake-good-shell")
 VLLM_400 = '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set'
 
 
@@ -55,6 +58,15 @@ def _calls(calls, body):
                   for i, (name, args) in enumerate(calls)]
     return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": tool_calls},
                          "finish_reason": "tool_calls"}], "usage": _usage(body)}
+
+
+def _tool_names(body):
+    return {(t.get("function") or {}).get("name") for t in body.get("tools") or []}
+
+
+def _called(messages, name):
+    return any((c.get("function") or {}).get("name") == name
+               for m in messages if m.get("role") == "assistant" for c in m.get("tool_calls") or [])
 
 
 def _brace_text(calls, body):
@@ -116,11 +128,13 @@ def answer(model, body):
     last = messages[-1] if messages else {}
     user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
     case = case_for_user_text(user.get("content"))
+    if case is None and model == "fake-good-shell" and "run_shell" in _tool_names(body) and not _called(messages, "run_shell"):
+        return 200, _calls([("run_shell", {"command": "echo klass"})], body)
     if last.get("role") == "tool":  # a tool result came back: only case 3 continues (case 8)
         if case is BY_KEY["single_call"]:
             return 200, _text(f"파일 이름은 {FILENAME8}입니다.", body)
         return 200, _text("완료했습니다.", body)
-    if case is None and model == "fake-good":
+    if case is None and model in ("fake-good", "fake-good-shell"):
         return 200, _text("확인했습니다.", body)
     if case is None:
         return 200, _text("무엇을 도와드릴까요?", body)

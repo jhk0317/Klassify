@@ -269,6 +269,15 @@ class FakeDockerConcurrencyAndFormatsTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in st["containers"]], ["c2"])
         self.assertEqual([n["name"] for n in st["networks"]], ["klassify-run-y"])
 
+    def test_build_exit_falls_back_to_the_empty_tag(self):
+        """The e2e fake fails every build without knowing the tag the engine will ask for."""
+        fake_docker.install(self.tmp.name, {"build_exit": {"": 1, "ok:1": 0}, "build_log": "dial tcp: lookup x: no such host\n"})
+        r = self.go("build", "-t", "klassify-fakenet:abc", ".")
+        self.assertEqual((r.returncode, r.stdout), (1, "dial tcp: lookup x: no such host\n"))
+        self.assertEqual(self.go("build", "-t", "ok:1", ".").returncode, 0)
+        with open(self.state) as f:
+            self.assertEqual(list(json.load(f)["images"]), ["ok:1"])
+
     def test_edit_changes_the_state_under_the_lock(self):
         fake_docker.install(self.tmp.name, {"containers": []})
         fake_docker.edit(self.state, lambda st: st["containers"].append({"id": "c9", "name": "n9", "labels": {}}))

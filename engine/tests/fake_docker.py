@@ -10,7 +10,7 @@ State keys (all optional; DEFAULTS below):
   server          the `.Server` object `docker version` prints
   info            the object `docker info` prints
   images          {name: id}; `build` adds, `image rm` removes
-  build_log, build_seconds (each a value, or {tag: value} with "" as the fallback), build_exit ({tag: code}),
+  build_log, build_seconds (each a value, or {tag: value} with "" as the fallback), build_exit ({tag: code}, "" too),
   run_stdout, run_stderr, run_exit.  `build` records its --label values into image_meta[tag]["Labels"].
   image_meta      {name: {Created, Size, Labels}}; missing fields get defaults
   containers      [{"id", "name", "labels": {k: v}}]; networks likewise ([{"name", "labels"}], id defaults to net-<name>)
@@ -277,7 +277,7 @@ def _dispatch(argv, st):
         out.write(_per_tag(st["build_log"], tag, ""))
         out.flush()
         time.sleep(float(_per_tag(st["build_seconds"], tag, 0)))  # not under the lock
-        code = int(st["build_exit"].get(tag, 0))
+        code = int(_per_tag(st["build_exit"], tag, 0))
         if code == 0 and tag:
             with _locked():
                 cur = _load()
