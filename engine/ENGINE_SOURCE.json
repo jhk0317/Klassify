@@ -1,6 +1,6 @@
 {
  "source_repo": "https://github.com/jhk0317/KLASS",
- "source_commit": "91930d78fa31166c97481471d572c50091bd3ef4",
+ "source_commit": "3dbeb30d8781d5ec61cbdbbb1ba6d1cda3399aea",
  "source_dirty": [],
  "files": {
   "bench/__init__.py": "827192105585df9fcd0f91ab8f8f098ed03c39711fdce11e53af1ef761161216",
@@ -222,5 +222,42 @@
     "bench/seed/v4.3.1/v4.3.1_set/prompts/system_prompts_v4.3.1.json": "8fdf030ab82b3fd2549e7fe500d4f4f764ef611bfc1b25bf70e6a9df9613f0f8"
    }
   }
+ },
+ "sandbox": {
+  "files": {
+   ".dockerignore": "61eb0bb7afae4600b7fad457bc14f402af7679bcaf1ad4e42ab1930fbbfb4df8",
+   ".gitignore": "d9619b59d4a7c6cdd37988769e49f869af9fe59859dc6ab5af4572a30b4dfdb3",
+   "README.md": "81f1b50691e14db54c7ec148f16e37dc00d8f9d1495e9077a74bb13cfdee4713",
+   "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "executor.py": "7445c4a7ce0c07740ea6c80ef3863d321476bb3fdefbeae6b308e7dedcf43d1e",
+   "handlers/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "handlers/container.py": "ea5cd54a6af3f98219fe965c369c6868d2f10911f3fd83e749896186d3b69484",
+   "handlers/macro.py": "dc476c932c8f48d4fee9fccf1c0211f59ba69c8e1294567e50d0a5ab63416a84",
+   "handlers/notebook.py": "63f2619a2f41610c2b48421191d8babd988cb1bf06ecef5c00c5230295b0e248",
+   "handlers/shell.py": "60180ef2ed4214664b9ffd51102ae6a55e78893917ee26c50ddf85d57e976c0c",
+   "image/Dockerfile": "a38e9fca7962ec65f835ddadb2bf6d4af6c2cd9e70f9f6c9da3bfcc2a69872ce",
+   "image/ca/Dockerfile": "35f4688402c6f3bc5fe7e751005436d9ca4e0d92b30392f183af9f784cf9ee6a",
+   "image/notebook/install.sh": "391c2f52f477991cf31c1136d0c947b6f4677a52a2d24a49f20ef25eaee118bc",
+   "image/notebook/nbexec.py": "a1ac67332288c88111586a993609421cd77d4ba634fa48e4aff113bcb4204ea9",
+   "image/office/Dockerfile": "1fc32d7dc9117e7de1a66a68df683057016cb2ade4c22715c5590c9ea95c67a4",
+   "image/office/runmacro.py": "98ed6d2acdbe3c7c3c58f4dce36e6749372104b5d88a04a3e3074d57ae8d29c2",
+   "net/.dockerignore": "1efd4ae75ad63bac18fdfb8edfc4142db49ecbf200f328b4526026ee836cb0d3",
+   "net/.gitignore": "71d5ce34c17255d6e351e70b2d22c1e5a24e096bf89337ef4b27723600aeeeff",
+   "net/Dockerfile": "0c3072910e53c1d578228e72ea1d3df6a03625c729388a2b75b51b4981a82945",
+   "net/control.py": "baf0bcefc1753dc56265d5bf13a14fa46f9967cf92e4a6127fc7d4155d5d21a1",
+   "net/fakenet.py": "30bb285de999f7fdd5e77ac3e82f49baab7aac5b0c5b6f6e8d22297e691dfda2",
+   "net/perrun.py": "71955c3fb4698f6994a53f117865e0164b339e3b54c24fa1f81c3c8944e74e1d",
+   "net/web.py": "b4fb3d58252cc64078362b2a66b1805ac91bdc3e8c66f5f00d6acdda6390b354",
+   "session.py": "c4c5d478a362e8c5db77da9c0eb9127b93c7a118f2e04a0fd9a5ce22f999367f"
+  },
+  "source_hash": "ae9354f0504f86020afd51c50477177463cc51d19fb2073acaf96399d32b6a5f",
+  "excluded": [
+   "build.sh",
+   "net/ca/",
+   "net/isolate.py",
+   "net/make_ca.sh",
+   "net/state/",
+   "tests/"
+  ]
  }
 }

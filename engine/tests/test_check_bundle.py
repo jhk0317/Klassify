@@ -29,6 +29,9 @@ ZIP_REL = "bench/seed/v4.3.1/v4.3.1_set.zip"
 TOOLS_MEMBER = "bench/seed/v4.3.1/v4.3.1_set/data/tools_v4.3.1.json"
 
 
+REQUIRED = ("engine/sandbox/executor.py", "engine/sandbox/net/perrun.py", "engine/sandbox/image/ca/Dockerfile")
+
+
 def manifest():
     with open(os.path.join(ENGINE, "ENGINE_SOURCE.json"), encoding="utf-8") as f:
         return json.load(f)
@@ -47,6 +50,8 @@ class CheckBundleTest(unittest.TestCase):
         self.res = os.path.join(self.app, "Contents", "Resources")
         os.makedirs(self.res)
         self.put("engine/klass_app/__main__.py", b"print(1)\n")
+        for rel in REQUIRED:
+            self.put(rel, b"# vendored\n")
         self.seed = os.path.join(os.path.dirname(self.app), "fake-seed.db")
         with open(self.seed, "wb") as f:
             f.write(b"SQLite format 3\0 fake seed contents\n")
@@ -103,6 +108,40 @@ class CheckBundleTest(unittest.TestCase):
         self.put("engine/bench/seed/v4.3.1/v4.3.1_set/data/a.txt", b"a")
         self.put("engine/bench-4.3.1.db", b"b")
         self.assertEqual(len(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)), 2)
+
+    def test_missing_sandbox_files_are_problems(self):
+        for rel in REQUIRED:
+            os.remove(os.path.join(self.res, *rel.split("/")))
+            found = cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)
+            self.assertEqual(len([p for p in found if "missing" in p and rel in p]), 1, (rel, found))
+            self.put(rel, b"# vendored\n")
+        self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), [])
+
+    def test_ca_key_is_a_problem(self):
+        self.put("engine/sandbox/net/ca/sandbox-ca.key", b"-----BEGIN PRIVATE KEY-----\n")
+        found = cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)
+        self.assertEqual(len(found), 1)
+        self.assertIn("sandbox-ca.key", found[0])
+
+    def test_ca_key_anywhere_is_a_problem(self):
+        self.put("elsewhere/sandbox-ca.key", b"k")
+        self.assertEqual(len(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)), 1)
+
+    def test_executor_secret_is_a_problem(self):
+        self.put("engine/sandbox/.executor_secret", b"s")
+        found = cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)
+        self.assertEqual(len(found), 1)
+        self.assertIn(".executor_secret", found[0])
+
+    def test_net_state_dir_is_a_problem(self):
+        self.put("engine/sandbox/net/state/token", b"t")
+        found = cb.scan_bundle(self.app, ENGINE, seed_path=self.seed)
+        self.assertTrue(found)
+        self.assertIn("net/state", found[0])
+
+    def test_the_ca_certificate_is_allowed(self):
+        self.put("engine/sandbox/net/ca/sandbox-ca.crt", b"cert")
+        self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), [])
 
     def test_fails_closed_without_manifest(self):
         empty = tempfile.mkdtemp()

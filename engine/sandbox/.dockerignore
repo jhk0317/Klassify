@@ -1,0 +1,5 @@
+net/ca/*.key
+net/state
+.executor_secret
+**/__pycache__
+tests

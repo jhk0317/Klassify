@@ -208,5 +208,102 @@ class SyncKeepsZipsTest(unittest.TestCase):
         self.assertEqual(_read(zpath), before)
 
 
+SANDBOX_KEPT = {
+    "executor.py": b"# executor\n", "session.py": b"# session\n", ".dockerignore": b"*\n", ".gitignore": b"x\n",
+    "net/perrun.py": b"# perrun\n", "net/.dockerignore": b"*\n!fakenet.py\n", "net/.gitignore": b"ca/\n",
+    "net/ca-not-excluded.txt": b"kept\n", "image/Dockerfile": b"FROM x\n", "image/ca/Dockerfile": b"FROM y\n",
+    "image/office/Dockerfile": b"FROM z\n", "handlers/shell.py": b"# shell\n",
+}
+SANDBOX_LEFT_OUT = {
+    "tests/test_executor.py": b"# t\n", "net/ca/sandbox-ca.key": b"SECRET KEY BYTES\n", "net/ca/sandbox-ca.crt": b"crt\n",
+    "net/state/token": b"tok\n", ".executor_secret": b"s\n", "net/isolate.py": b"# isolate\n", "build.sh": b"#!/bin/sh\n",
+    "net/make_ca.sh": b"#!/bin/sh\n", "__pycache__/executor.cpython-312.pyc": b"\0", "handlers/__pycache__/x.pyc": b"\0",
+}
+
+
+def _sandbox_hash(files):
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        h.update(("%s\0%s\n" % (rel, files[rel])).encode("utf-8"))
+    return h.hexdigest()
+
+
+@unittest.skipUnless(shutil.which("zip"), "the zip CLI is needed to pack sets")
+class SyncSandboxTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.source = os.path.join(self.tmp, "dashboard")
+        _write(os.path.join(self.source, "bench", "harness.py"), b"# harness\n")
+        _write(os.path.join(self.source, "bench", "providers.json"), b"[]\n")
+        for rel, blob in {**SANDBOX_KEPT, **SANDBOX_LEFT_OUT}.items():
+            _write(os.path.join(self.source, "sandbox", *rel.split("/")), blob)
+        self.root = os.path.join(self.tmp, "root")
+        self.engine = os.path.join(self.root, "engine")
+        _write(os.path.join(self.root, "LICENSE-DATA"), b"data license\n")
+        self.mod = _sync_module()
+        self.mod.ROOT, self.mod.ENGINE, self.mod.DEST = self.root, self.engine, os.path.join(self.engine, "bench")
+
+    def manifest(self):
+        with open(os.path.join(self.engine, "ENGINE_SOURCE.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_copies_the_sandbox_without_the_left_out_files(self):
+        self.mod.sync(self.source)
+        on_disk = set()
+        for d, _dirs, names in os.walk(os.path.join(self.engine, "sandbox")):
+            for n in names:
+                on_disk.add(os.path.relpath(os.path.join(d, n), os.path.join(self.engine, "sandbox")).replace(os.sep, "/"))
+        self.assertEqual(on_disk, set(SANDBOX_KEPT))
+        for rel, blob in SANDBOX_KEPT.items():
+            self.assertEqual(_read(os.path.join(self.engine, "sandbox", *rel.split("/"))), blob, rel)
+        self.assertEqual(set(self.manifest()["sandbox"]["files"]), set(SANDBOX_KEPT))
+
+    def test_manifest_source_hash_follows_decision_5(self):
+        self.mod.sync(self.source)
+        sb = self.manifest()["sandbox"]
+        want = {rel: _sha(blob) for rel, blob in SANDBOX_KEPT.items()}
+        self.assertEqual(sb["files"], want)
+        self.assertEqual(sb["source_hash"], _sandbox_hash(want))
+        self.assertRegex(sb["source_hash"], r"^[0-9a-f]{64}$")
+        self.assertEqual(self.mod.sandbox_source_hash(sb["files"]), sb["source_hash"])
+
+    def test_second_sync_keeps_the_hash_and_a_change_moves_it(self):
+        self.mod.sync(self.source)
+        first = self.manifest()["sandbox"]["source_hash"]
+        self.mod.sync(self.source)
+        self.assertEqual(self.manifest()["sandbox"]["source_hash"], first)
+        _write(os.path.join(self.source, "sandbox", "executor.py"), b"# executor v2\n")
+        self.mod.sync(self.source)
+        self.assertNotEqual(self.manifest()["sandbox"]["source_hash"], first)
+
+    def test_sandbox_does_not_feed_engine_version_or_files(self):
+        self.mod.sync(self.source)
+        before = self.manifest()
+        _write(os.path.join(self.source, "sandbox", "executor.py"), b"# executor v2\n")
+        self.mod.sync(self.source)
+        after = self.manifest()
+        self.assertEqual(after["engine_version"], before["engine_version"])
+        self.assertFalse([p for p in after["files"] if p.startswith("sandbox/")])
+        self.assertEqual(after["files"], before["files"])
+
+    def test_the_ca_key_is_never_read(self):
+        seen = []
+        real = self.mod.sha256_file
+        self.mod.sha256_file = lambda path: (seen.append(path), real(path))[1]
+        self.addCleanup(setattr, self.mod, "sha256_file", real)
+        self.mod.sync(self.source)
+        self.assertTrue(seen)
+        self.assertFalse([p for p in seen if p.endswith(".key") or os.sep + "state" + os.sep in p])
+        self.assertNotIn("SECRET KEY BYTES", json.dumps(self.manifest()))
+
+    def test_a_stale_file_in_engine_sandbox_does_not_stay(self):
+        _write(os.path.join(self.engine, "sandbox", "old.py"), b"# old\n")
+        _write(os.path.join(self.engine, "sandbox", "net", "ca", "sandbox-ca.key"), b"K")
+        self.mod.sync(self.source)
+        self.assertFalse(os.path.exists(os.path.join(self.engine, "sandbox", "old.py")))
+        self.assertFalse(os.path.exists(os.path.join(self.engine, "sandbox", "net", "ca")))
+
+
 if __name__ == "__main__":
     unittest.main()

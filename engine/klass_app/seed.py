@@ -34,6 +34,12 @@ def engine_version():
         return json.load(f)["engine_version"]
 
 
+def sandbox_source_hash():
+    """The 64 hex chars sync_engine recorded over engine/sandbox; the first 12 tag the sandbox images."""
+    with open(os.path.join(ENGINE, "ENGINE_SOURCE.json"), encoding="utf-8") as f:
+        return json.load(f)["sandbox"]["source_hash"]
+
+
 def prompts():
     with open(os.path.join(BENCH, "prompts.json"), encoding="utf-8") as f:
         return json.load(f)

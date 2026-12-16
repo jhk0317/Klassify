@@ -66,6 +66,12 @@ SCORING_FILES = ("assemble.py", "harness.py", "toolkit.py", "verdict.py", "judge
 SCORING_DIRS = ("tools", "scorers")
 
 
+# Left out of engine/sandbox (paths relative to the dashboard's sandbox/): its own tests, the dev CA and the executor's
+# runtime state and secret, and the dev-only helpers. The app builds its own CA and runs its own isolation.
+SANDBOX_EXCLUDE_DIRS = {"tests", "__pycache__", "net/ca", "net/state"}
+SANDBOX_EXCLUDE_FILES = {".executor_secret", "net/isolate.py", "build.sh", "net/make_ca.sh"}
+
+
 def sha256_file(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -87,6 +93,50 @@ def engine_version(files):
         if is_scoring(rel):
             h.update(f"{rel}\0{digest}\n".encode("utf-8"))
     return "engine-" + h.hexdigest()[:12]
+
+
+def sandbox_source_hash(files):
+    """sha256 over the sandbox files' sorted (path, sha256) pairs, each entry 'path\\0sha256\\n' (Decision 5).
+
+    files maps paths relative to engine/sandbox to the file's sha256. Not part of engine_version."""
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        h.update(f"{rel}\0{files[rel]}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+def _copy_sandbox(src, dest):
+    """Copy src (the dashboard's sandbox/) into dest byte for byte, dotfiles included, minus the left-out paths.
+
+    Returns ({relative path: sha256}, sorted left-out paths). A left-out folder is never entered and a left-out file
+    is never opened, so the dev CA key is not read."""
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    files, excluded = {}, []
+    for dirpath, dirnames, filenames in os.walk(src):
+        rel_dir = os.path.relpath(dirpath, src)
+        rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+        keep = []
+        for d in sorted(dirnames):
+            r = (rel_dir + "/" + d) if rel_dir else d
+            if r in SANDBOX_EXCLUDE_DIRS or d == "__pycache__":
+                if d != "__pycache__":
+                    excluded.append(r + "/")
+            else:
+                keep.append(d)
+        dirnames[:] = keep
+        for name in sorted(filenames):
+            rel = (rel_dir + "/" + name) if rel_dir else name
+            if rel in SANDBOX_EXCLUDE_FILES:
+                excluded.append(rel)
+                continue
+            if name.endswith(".pyc") or name == ".DS_Store":
+                continue
+            out = os.path.join(dest, *rel.split("/"))
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            shutil.copy2(os.path.join(dirpath, name), out)
+            files[rel] = sha256_file(out)
+    return dict(sorted(files.items())), sorted(excluded)
 
 
 def _is_set_path(rel):
@@ -295,12 +345,19 @@ def _sync(source, src, previous, kept):
             os.remove(os.path.join(ENGINE, *zip_rel.split("/")))
     files = _with_packed_files(files, packed)
 
+    sandbox, sandbox_dest = None, os.path.join(ENGINE, "sandbox")  # from ENGINE at call time, so tests can move ENGINE
+    if os.path.isdir(os.path.join(source, "sandbox")):
+        sb_files, sb_excluded = _copy_sandbox(os.path.join(source, "sandbox"), sandbox_dest)
+        sandbox = {"files": sb_files, "source_hash": sandbox_source_hash(sb_files), "excluded": sb_excluded}
+    elif os.path.isdir(sandbox_dest):
+        shutil.rmtree(sandbox_dest)
+
     git = lambda *a: subprocess.run(["git", "-C", source, *a], capture_output=True, text=True).stdout
     manifest = {
         "source_repo": git("config", "--get", "remote.origin.url").strip() or None,
         "source_commit": git("rev-parse", "HEAD").strip() or None,
         # porcelain lines are "XY path": the two status columns may start with a space, so never strip the output
-        "source_dirty": [line[3:] for line in git("status", "--porcelain", "--", "bench/").splitlines() if len(line) > 3],
+        "source_dirty": [line[3:] for line in git("status", "--porcelain", "--", "bench/", "sandbox/").splitlines() if len(line) > 3],
         "files": files,
         "excluded": sorted(excluded),
         "excluded_tests": dict(sorted(excluded_tests.items())),
@@ -308,6 +365,8 @@ def _sync(source, src, previous, kept):
         "engine_version": engine_version(files),
         "packed_sets": packed,
     }
+    if sandbox:
+        manifest["sandbox"] = sandbox
     with open(os.path.join(ENGINE, "ENGINE_SOURCE.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=1)
         f.write("\n")

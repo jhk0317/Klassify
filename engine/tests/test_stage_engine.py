@@ -47,6 +47,32 @@ class StageEngineTest(unittest.TestCase):
         on_disk = [os.path.relpath(os.path.join(d, f), self.out) for d, _, fs in os.walk(self.out) for f in fs]
         self.assertEqual(sorted(on_disk), sorted(r.replace("/", os.sep) for r in rels))
 
+    def test_stages_the_sandbox_without_tests_or_caches(self):
+        rels = se.stage(ENGINE, self.out, self.seed_zip)
+        for want in ("sandbox/executor.py", "sandbox/net/perrun.py", "sandbox/image/ca/Dockerfile", "sandbox/.dockerignore",
+                     "sandbox/net/.dockerignore"):
+            self.assertIn(want, rels)
+            self.assertTrue(os.path.isfile(os.path.join(self.out, *want.split("/"))), want)
+        self.assertFalse([r for r in rels if r.startswith("sandbox/tests") or "__pycache__" in r or r.endswith(".pyc")])
+
+    def test_sandbox_copy_is_the_vendored_bytes(self):
+        se.stage(ENGINE, self.out, self.seed_zip)
+        with open(os.path.join(ENGINE, "sandbox", "executor.py"), "rb") as a, \
+                open(os.path.join(self.out, "sandbox", "executor.py"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_stage_never_copies_a_ca_key_or_state(self):
+        with tempfile.TemporaryDirectory() as eng:
+            shutil.copytree(ENGINE, eng, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "data"))
+            for rel in ("net/ca/sandbox-ca.key", "net/state/token", ".executor_secret", "tests/test_x.py"):
+                path = os.path.join(eng, "sandbox", *rel.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    f.write("x")
+            rels = se.stage(eng, self.out, self.seed_zip)
+        self.assertEqual([r for r in rels if "sandbox-ca.key" in r or "net/state" in r or ".executor_secret" in r
+                          or r.startswith("sandbox/tests")], [])
+
     def test_clears_the_output_first(self):
         os.makedirs(self.out)
         with open(os.path.join(self.out, "junk.txt"), "w") as f:
