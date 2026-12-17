@@ -443,3 +443,5 @@ def start_workers(ctx):
                     pass  # Docker is off: it stays paused; "이어서 돌리기" asks again
         ctx.batches.start()
         ctx.judges.start()
+        if ctx.lambda_mgr is not None:  # last: the batch runner and the judge are up; Task 11 sets mgr.uses and the
+            ctx.lambda_mgr.start()      # callbacks above, before this call

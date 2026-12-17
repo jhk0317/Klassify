@@ -93,6 +93,7 @@ ERROR_LIMIT = 300
 LOST_AFTER = 2  # failed /health checks in a row
 STATUS_EVERY = 60.0  # seconds between two Lambda status reads of one serving
 HEARTBEAT_EVERY = 300.0  # seconds between two watchdog heartbeats while nothing changes
+TYPES_TTL = 10.0  # the GPU table is read from Lambda at most this often (a launch reads it fresh)
 QUIT_WAIT = 10.0  # quit() and the sleep's terminates finish within this
 SLEEP_HOLD = 120.0  # after a suspend, reconnects wait for the resume at most this long (a wake whose signal was missed)
 IDLE_STATES = ("ready", "failed", "stalled", "lost")  # the idle rule ends these when nothing uses them (R-P4-9: a lost
@@ -311,6 +312,8 @@ class LambdaManager:
         self._orphans_at: Optional[float] = None
         self._key_seen: Optional[str] = None
         self._asleep_at: Optional[float] = None  # clock time of the last suspend, until the resume
+        self.checks: Dict[str, dict] = {}  # repo -> its last Hugging Face check (the routes set it; endpoints need it)
+        self._types_cache: Optional[tuple] = None  # (key, monotonic time, types, fetched_at)
         for row in ctx.app.servings(live=True):  # the rows only: no network until something asks
             live = _Live(row)
             live.carried = True
@@ -446,6 +449,54 @@ class LambdaManager:
                 traceback.print_exc(file=sys.stderr)
             raise ValueError("stopping")
         return self.view(row)
+
+    def instance_types(self, *, fresh: bool = False) -> Tuple[list, str]:
+        """(Lambda's GPU types, when they were read): from the last read of the same key when it is under TYPES_TTL old,
+        unless `fresh`. ValueError lambda_key_missing, or the Lambda error's code (unreachable, key_rejected, ...)."""
+        key = self.ctx.secrets.get("lambda")
+        if not key:
+            raise ValueError("lambda_key_missing")
+        with self._lock:
+            cached = self._types_cache
+        if not fresh and cached and cached[0] == key and time.monotonic() - cached[1] < TYPES_TTL:
+            return cached[2], cached[3]
+        try:
+            types = self._client().instance_types()
+        except (_StepFail, LambdaError) as e:
+            raise ValueError(e.code)
+        fetched = _iso(self.clock())
+        with self._lock:
+            self._types_cache = (key, time.monotonic(), types, fetched)
+        return types, fetched
+
+    def terminate_orphan(self, instance_id: str) -> bool:
+        """End an instance of this install that no serving knows (the orphan notice's 지금 끄기). LookupError for an
+        instance Lambda does not have, one without this install's tag, or one a serving row knows (those end through
+        their serving). True once it is gone (not found counts); False when Lambda cannot be reached, and the notice
+        stays. ValueError with Lambda's code for any other refusal."""
+        try:
+            client = self._client()
+            instance = client.instance(instance_id)
+        except _StepFail as e:
+            raise ValueError(e.code)
+        except LambdaError as e:
+            if e.code == "unreachable":
+                return False
+            raise ValueError(e.code)
+        install = lambda_ssh.install_id(self.ctx.data_dir)
+        if instance is None or (instance.get("tags") or {}).get("klassify-install") != install \
+                or any(r["instance_id"] == instance_id for r in self.ctx.app.servings()):
+            raise LookupError("not_found")
+        try:
+            client.terminate([instance_id])
+        except LambdaError as e:
+            if e.code == "unreachable":
+                return False
+            if e.code != "not_found":
+                raise ValueError(e.code)
+        with self._lock:
+            self._notices = [n for n in self._notices if n["id"] != "orphan-" + instance_id]
+        return True
 
     def _reserve(self, endpoint_id: str) -> Optional[_Live]:
         """Claim the endpoint for a new serving, or ValueError("serving_live"). A serving that failed before it had an

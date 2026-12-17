@@ -3,6 +3,7 @@ from bench import judge
 from bench.scorecard import summarize
 
 from . import picked, probe, review, runview, seed
+from .endpoints import is_lambda
 
 
 def _arm_types(store):
@@ -50,6 +51,21 @@ def _versions(ctx, experiment):
             "max_steps": 16, "trials": 1, "probe": probe.PROBE_VERSION, "sandbox": sandbox}
 
 
+def _serving(ctx, experiment, model):
+    """The server a Lambda model ran on: its config, and the GPU of each serving its batches recorded (no IP), in order."""
+    config = ctx.app.lambda_endpoint(model["id"])
+    if config is None:
+        return None
+    gpus = []
+    for b in experiment["batches"]:
+        spec = (ctx.store.batch(b["batch_id"]) or {}).get("spec") or {}
+        for record in ((spec.get("app") or {}).get("servings") or {}).get(model["id"]) or []:
+            if record.get("gpu") and record["gpu"] not in gpus:
+                gpus.append(record["gpu"])
+    return {**{k: config[k] for k in ("vllm_version", "tool_call_parser", "parser_auto", "dtype", "revision",
+                                        "max_model_len", "max_model_len_reduced")}, "gpus": gpus}
+
+
 def build(ctx, experiment):
     """Raises ValueError("not_ready") while any batch of the experiment is still queued, running or paused."""
     if not picked.finished(ctx, experiment):
@@ -82,4 +98,6 @@ def build(ctx, experiment):
                        "accepted_with_failure": m["accepted_with_failure"],
                        "batches": [{"batch_id": b, "created_at": created.get(b)} for b in used],
                        "retry": {"errors": len(errors) - refused, "rejected": refused, "rest": stats["not_run"]}})
+        if is_lambda(m):
+            models[-1]["serving"] = _serving(ctx, experiment, m)
     return {"models": models, "versions": _versions(ctx, experiment)}
