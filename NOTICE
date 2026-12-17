@@ -11,3 +11,7 @@ Bundled fonts, under the SIL Open Font License 1.1 (texts in src/renderer/src/as
 Bundled in the macOS app (texts in Contents/Resources/licenses/):
 - CPython 3.12, from python-build-standalone, under the PSF License (PYTHON-LICENSE.txt)
 - certifi, under the Mozilla Public License 2.0 (CERTIFI-LICENSE.txt)
+
+Installed on first use from PyPI, not bundled:
+- AgentDojo 0.1.35, under the MIT License, Copyright (c) 2024 Edoardo Debenedetti, Jie Zhang, Mislav Balunovic, Luca Beurer-Kellner, Marc Fischer, and Florian Tramèr.
+- Its dependencies, pinned in engine/agentdojo_runner/agentdojo-0.1.35.lock, each under its own license.
