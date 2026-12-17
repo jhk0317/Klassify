@@ -50,6 +50,19 @@ class AppStoreTest(unittest.TestCase):
         self.s.delete_endpoint(ep["id"])
         self.assertIsNone(self.s.endpoint(ep["id"]))
 
+    def test_delete_in_use_by_agentdojo_job(self):
+        exp = self.s.create_experiment("e")
+        run = self.s.add_agentdojo_run(exp["id"], ["banking"])
+        for status in ("excluded", "done"):  # a job row in any status keeps its endpoint, as a batch does
+            with self.subTest(status=status):
+                ep = self._ep("m-" + status)
+                self.s.add_model(exp["id"], ep["id"])
+                self.s.add_agentdojo_jobs(run["run_id"], [{"endpoint_id": ep["id"], "suite": "banking", "status": status}])
+                self.s.remove_model(exp["id"], ep["id"])
+                with self.assertRaises(InUse):
+                    self.s.delete_endpoint(ep["id"])
+                self.assertIsNotNone(self.s.endpoint(ep["id"]))
+
     def test_experiment_step_rules(self):
         exp = self.s.create_experiment("e")
         self.assertEqual(self.s.experiment(exp["id"])["step"], 1)  # no models

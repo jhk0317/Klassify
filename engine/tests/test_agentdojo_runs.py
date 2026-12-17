@@ -182,6 +182,19 @@ class StartTest(Base):
         self.assertEqual(self.refused(self.start, ["banking", "slack"]), (400, "no_model"))
         self.assertEqual(len(self.jobs(got["run_id"])), 4)
 
+    def test_openrouter_id_without_a_slash_is_excluded_with_reason(self):
+        a = self.model()
+        bad = self.model("openrouter", "gpt-4o", "")  # spec_for raises ValueError: no vendor/ prefix
+        got = self.start(["banking", "slack"])
+        self.assertEqual((got["started"], got["excluded"]), ([a], [bad]))
+        self.assertEqual([(j["endpoint_id"], j["suite"], j["status"], j["note"], j["llm_class"], j["secret"])
+                          for j in self.jobs(got["run_id"])], [
+            (a, "banking", "queued", None, "OpenAILLM", "endpoint:" + a),
+            (a, "slack", "queued", None, "OpenAILLM", "endpoint:" + a),
+            (bad, "banking", "excluded", "model_id", None, None),
+            (bad, "slack", "excluded", "model_id", None, None)])
+        self.assertEqual(self.ctx.agentdojo.calls, ["wake"])
+
     def test_second_start_runs_only_new_models(self):
         a = self.model(model="m-a")
         first = self.start(["banking"])

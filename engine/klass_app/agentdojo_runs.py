@@ -36,11 +36,14 @@ class Refused(Exception):
 
 
 def _spec(endpoint: dict) -> Tuple[Optional[dict], Optional[str]]:
-    """(spec_for's answer, None), or (None, the reason the endpoint is excluded)."""
+    """(spec_for's answer, None), or (None, the reason the endpoint is excluded): Excluded's reason, or model_id when
+    spec_for cannot read the model id (an OpenRouter id without a vendor/ prefix raises ValueError)."""
     try:
         return spec_for(endpoint), None
     except Excluded as e:
         return None, e.reason
+    except ValueError:
+        return None, "model_id"
 
 
 def _new_job(endpoint_id: str, suite: str, spec: Optional[dict], reason: Optional[str]) -> dict:

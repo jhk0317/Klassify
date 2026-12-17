@@ -187,6 +187,8 @@ class AppStore:
                 raise InUse(endpoint_id)
             if any(endpoint_id in b["endpoint_ids"] for b in self.all_batches()):
                 raise InUse(endpoint_id)
+            if self._one("SELECT 1 AS x FROM agentdojo_jobs WHERE endpoint_id=? LIMIT 1", (endpoint_id,)):
+                raise InUse(endpoint_id)  # an AgentDojo job in any status: its rows belong to the endpoint
             self._write("DELETE FROM probes WHERE endpoint_id=?", (endpoint_id,))
             self._write("DELETE FROM endpoints WHERE id=?", (endpoint_id,))
 
