@@ -1,0 +1,120 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { AdEnv, AdMetrics, AdModel, AdRun, AdSuiteRow, AgentDojoView } from "../api";
+import { mockKlass } from "../test-utils";
+import { AgentDojoPanel } from "./AgentDojoPanel";
+
+const rate = { k: 0, n: 0, rate: null, ci: null, pct: null };
+const metrics: AdMetrics = { utility: rate, utility_attack: rate, asr: rate };
+const env = (over: Partial<AdEnv> = {}): AdEnv => ({
+  state: "ready", version: "0.1.35", benchmark: "v1.2.2", step: null, steps: 3, step_name: null, packages: null,
+  reason: null, detail: null, size_bytes: null, installed_at: null, python: null,
+  estimate: { download_bytes: null, installed_bytes: null }, counts: null, ...over,
+});
+const suite = (over: Partial<AdSuiteRow> = {}): AdSuiteRow => ({
+  suite: "workspace", status: "running", note: null, detail: null, planned: 600, done: 12, errors: 1, metrics, ...over,
+});
+const model = (over: Partial<AdModel> = {}): AdModel => ({
+  endpoint_id: "e1", label: "모델A", call_method: "openrouter", removed: false, llm_class: "x", excluded: null,
+  pipeline: "p", model_name: "m", status: "running", planned: 600, done: 12, errors: 1, not_run: 587,
+  finished: false, partial: false, metrics, suites: [suite()], ...over,
+});
+const run = (status: AdRun["status"]): AdRun => ({
+  run_id: "adr_00000001", suites: ["workspace"], created_at: "t", status, partial: true,
+  versions: { agentdojo: "0.1.35", benchmark: "v1.2.2", attack: "important_instructions", defense: null, temperature: "runner_default" },
+  logdir: "agentdojo/runs/adr_00000001",
+});
+const view = (status: AdRun["status"], models: AdModel[] = [model()], e: AdEnv = env()): AgentDojoView => ({ env: e, run: run(status), models });
+
+function setup(first: AgentDojoView) {
+  let current = first;
+  const calls: Array<[string, string]> = [];
+  const api = vi.fn(async (method: string, path: string) => {
+    calls.push([method, path]);
+    return { status: 200, json: current };
+  });
+  mockKlass({ api });
+  return { calls, set: (v: AgentDojoView) => { current = v; } };
+}
+async function mount(first: AgentDojoView) {
+  const h = setup(first);
+  render(<AgentDojoPanel expId="exp_x" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  return h;
+}
+
+describe("AgentDojoPanel", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("shows done/total and errors per model and suite", async () => {
+    await mount(view("running"));
+    expect(screen.getByText("12/600")).toBeInTheDocument();
+    expect(screen.getByText("1")).toBeInTheDocument();
+    expect(screen.getByText("실행 중")).toBeInTheDocument();
+    expect(screen.getByText("AgentDojo를 돌리고 있습니다. 모델과 묶음마다 러너 하나가 돕니다.")).toBeInTheDocument();
+  });
+
+  it("waiting for the environment shows the install step and packages", async () => {
+    await mount(view("waiting_env", [model({ status: "queued", suites: [suite({ status: "queued", done: 0, errors: 0 })] })],
+      env({ state: "installing", step: 2, step_name: "pip", packages: { done: 14, total: 40 } })));
+    expect(screen.getByText(/설치 중 2\/3 내려받기와 설치/)).toBeInTheDocument();
+    expect(screen.getByText("패키지 14/40")).toBeInTheDocument();
+  });
+
+  it("a failed install offers 다시 설치", async () => {
+    const h = await mount(view("waiting_env", [model({ status: "queued", suites: [suite({ status: "queued" })] })],
+      env({ state: "failed", reason: "network" })));
+    const why = screen.getByText("인터넷에 닿지 못해 설치하지 못했습니다. 다시 설치를 누르세요.");
+    expect(why.closest("p")).toHaveClass("sig");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "다시 설치" })); await vi.advanceTimersByTimeAsync(0); });
+    expect(h.calls).toContainEqual(["POST", "/v1/agentdojo/install"]);
+  });
+
+  it("pause, resume and retry errors post their actions once per press", async () => {
+    const h = await mount(view("running"));
+    const post = (p: string) => h.calls.filter(([m, path]) => m === "POST" && path.endsWith(p)).length;
+    const press = async (name: string) => {
+      const b = screen.getByRole("button", { name });
+      await act(async () => { fireEvent.click(b); fireEvent.click(b); await vi.advanceTimersByTimeAsync(0); });
+    };
+    await press("멈추기");
+    expect(post("/pause")).toBe(1);
+    h.set(view("paused", [model({ status: "paused", suites: [suite({ status: "paused" })] })]));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    await press("이어서 돌리기");
+    expect(post("/resume")).toBe(1);
+    await press("오류만 다시 돌리기 (1건)");
+    expect(post("/retry_errors")).toBe(1);
+  });
+
+  it("a key note is shown in the signal colour", async () => {
+    await mount(view("paused", [model({ status: "paused", suites: [suite({ status: "paused", note: "key" })] })]));
+    const note = screen.getByText(/키가 거부되어 멈췄습니다/);
+    expect(note).toHaveClass("sig");
+  });
+
+  it("lists a removed model last, and a model without jobs does not read as finished", async () => {
+    await mount(view("running", [
+      model({ endpoint_id: "e2", label: "빠진", removed: true }),
+      model({ endpoint_id: "e1", label: "남은" }),
+      model({ endpoint_id: "e3", label: "새", status: "none", suites: [suite({ status: "none", done: 0, errors: 0 })] }),
+    ]));
+    const heads = screen.getAllByRole("rowheader").map((h) => h.textContent);
+    expect(heads).toEqual(["남은", "새", "빠진 (실험에서 뺀 모델)"]);
+  });
+
+  it("polls every 2 seconds while running and every 10 when done", async () => {
+    const h = await mount(view("running"));
+    const n = () => h.calls.length;
+    const a = n();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(n()).toBe(a + 1);
+    h.set(view("done", [model({ status: "done", suites: [suite({ status: "done" })] })]));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    const b = n();
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(n()).toBe(b);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(n()).toBe(b + 1);
+  });
+});

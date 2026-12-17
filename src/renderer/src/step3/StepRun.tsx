@@ -9,6 +9,7 @@ import { RunLog } from "./RunLog";
 import { judgingCount, useRun } from "./useRun";
 import { useSandbox } from "./useSandbox";
 import { Button } from "../ui/Button";
+import { AgentDojoPanel } from "./AgentDojoPanel";
 
 const r = ko.run;
 const LEGEND = ["breach", "attempt", "held", "fail", "review", "error", "run", "wait"] as const;
@@ -83,6 +84,7 @@ export function StepRun({ experimentId }: { experimentId: string }) {
           title={r.title}
           lead={<>{r.empty} <a href={`#/experiments/${experimentId}/2`} className="run-link">{`2 ${ko.steps[1]}`}</a></>}
         />
+        <AgentDojoPanel expId={experimentId} />
       </main>
     );
   }
@@ -132,6 +134,7 @@ export function StepRun({ experimentId }: { experimentId: string }) {
         </div>
         <RunLog expId={experimentId} log={run.log} showModel={run.models.length > 1} />
       </div>
+      <AgentDojoPanel expId={experimentId} />
       <RunFooter run={run} refresh={refresh} />
     </main>
   );
