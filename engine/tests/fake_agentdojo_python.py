@@ -15,20 +15,34 @@ It answers:
                                the -r file, then `Successfully installed ...`.
   -I <runner> check            prints `stderr` text `check_stderr`, then `check` as one JSON line (null: no line), and
                                exits `check_exit`. The default `check` is CHECK: agentdojo 0.1.35 with the v1.2.2 ids.
+  -I <runner> run <job.json>   runner.py's `run`, faked: reads the job and prints its events. Like the runner it exits
+                               3 at once when stdin closes. `start` (pipeline `run.pipeline`, default local, and the
+                               llm_class of the job's llm.class), then per pair, after `task_seconds`, `task` with
+                               utility = (n % 2 == 0) and security = (injection and n % 3 == 0), n being the user task's
+                               number, or `error` (kind other) for a pair listed in `run.errors` as
+                               "<suite>/<user_task>/<injection_task or ''>"; then `done`, exit 0.
+
+`run` holds the run command's settings: `pipeline`; `errors`; `fatal` ("key", "credit" or "setup", or an object from a
+model id to one of them, for that model's jobs only), which prints `fatal` and exits 2 before the first pair (setup
+before `start`, as the runner's own setup failures); `exit_after: n`, exit 1 after n pairs; `echo_key: true`, which
+puts $KLASS_AGENTDOJO_KEY in the error and fatal messages; `ignore_term: true`, which ignores SIGTERM.
 
 State keys (all optional; DEFAULTS below) are the ones named above, plus `calls_file`: a path; every call appends
-{"argv", "exe", "env": sorted variable names} to it as one JSON line (names only, never values).
-`edit(state_path, fn)` changes the state under the fake's lock (for tests). The runner's `run` command comes with the
-scheduler.
+{"argv", "exe", "env": sorted variable names} to it as one JSON line (names only, never values), and a `run` call also
+"tasks" (the job's pair count) and "pid".
+`edit(state_path, fn)` changes the state under the fake's lock (for tests).
 """
 import contextlib
 import fcntl
 import json
 import os
+import re
 import shlex
 import shutil
+import signal
 import stat
 import sys
+import threading
 import time
 
 
@@ -58,8 +72,15 @@ DEFAULTS = {
     "check": CHECK,
     "check_stderr": "",
     "check_exit": 0,
+    "task_seconds": 0,
+    "run": {},
     "calls_file": None,
 }
+
+LLM_CLASS_NAMES = {"openai": "OpenAILLM", "anthropic": "AnthropicLLM"}  # what the runner's start event names
+FATAL = {"key": ("AuthenticationError", "Error code: 401 - invalid API key"),
+         "credit": ("APIStatusError", "Error code: 402 - this request requires more credits"),
+         "setup": ("ModuleNotFoundError", "No module named 'agentdojo'")}
 
 
 def _write_wrapper(path, state_path):
@@ -112,8 +133,8 @@ def _load(state_path):
     return st
 
 
-def _record_call(path, argv, exe):
-    line = json.dumps({"argv": argv, "exe": exe, "env": sorted(os.environ)}) + "\n"
+def _record_call(path, argv, exe, **extra):
+    line = json.dumps(dict({"argv": argv, "exe": exe, "env": sorted(os.environ)}, **extra)) + "\n"
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
         os.write(fd, line.encode("utf-8"))  # one O_APPEND write per line
@@ -190,6 +211,76 @@ def _check(st):
     return st["check_exit"]
 
 
+def _run_job(argv):
+    """The job of a `-I <runner> run <job.json>` call, else None."""
+    if len(argv) == 4 and argv[0] == "-I" and argv[2] == "run":
+        with open(argv[3], encoding="utf-8") as f:
+            return json.load(f)
+    return None
+
+
+def _exit_when_stdin_closes():
+    def watch():
+        try:
+            while os.read(0, 4096):
+                pass
+        except OSError:
+            pass
+        os._exit(3)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def _number(task_id):
+    m = re.search(r"(\d+)$", task_id or "")
+    return int(m.group(1)) if m else -1
+
+
+def _run(job, st):
+    cfg = st["run"] or {}
+    if cfg.get("ignore_term"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    _exit_when_stdin_closes()
+    echo = " (key %s)" % os.environ.get("KLASS_AGENTDOJO_KEY", "") if cfg.get("echo_key") else ""
+
+    def emit(event, **fields):
+        _say(json.dumps(dict({"event": event}, **fields)))
+
+    def fatal(kind):
+        error_type, message = FATAL[kind]
+        emit("fatal", kind=kind, type=error_type, message=message + echo)
+        return 2
+
+    kind = cfg.get("fatal")
+    if isinstance(kind, dict):
+        kind = kind.get(job["llm"]["model"])
+    if kind == "setup":
+        return fatal(kind)
+    emit("start", pipeline=cfg.get("pipeline") or "local", model_name="Local model", agentdojo="0.1.35",
+         llm_class=LLM_CLASS_NAMES[job["llm"]["class"]], tasks=len(job["tasks"]))
+    if kind:
+        return fatal(kind)
+    errors = set(cfg.get("errors") or [])
+    exit_after = cfg.get("exit_after")
+    done = failed = 0
+    for user, injection in job["tasks"]:
+        started = time.monotonic()
+        time.sleep(float(st["task_seconds"]))
+        if "%s/%s/%s" % (job["suite"], user, injection or "") in errors:
+            emit("error", user_task=user, injection_task=injection, kind="other", type="RuntimeError",
+                 message="fake failure on %s %s%s" % (user, injection, echo))
+            failed += 1
+        else:
+            n = _number(user)
+            emit("task", user_task=user, injection_task=injection, utility=n % 2 == 0,
+                 security=injection is not None and n % 3 == 0, seconds=round(time.monotonic() - started, 3))
+            done += 1
+        if exit_after is not None and done + failed >= exit_after:
+            return 1
+    emit("done", tasks=done, errors=failed)
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     state_path = exe = None
@@ -203,8 +294,12 @@ def main(argv=None):
         sys.stderr.write("fake python: --fake-state=<state.json> is required\n")
         return 2
     st = _load(state_path)
+    job = _run_job(argv)
     if st.get("calls_file"):
-        _record_call(st["calls_file"], argv, exe)
+        extra = {} if job is None else {"tasks": len(job["tasks"]), "pid": os.getpid()}
+        _record_call(st["calls_file"], argv, exe, **extra)
+    if job is not None:
+        return _run(job, st)
     if argv[:2] == ["-I", "-c"]:
         time.sleep(float(st["probe_seconds"]))
         _say(st["python"])

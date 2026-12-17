@@ -433,15 +433,35 @@ class ActionsTest(Base):
         a = self.model()
         run_id = self.start(["banking"])["run_id"]
         job = self.job(run_id, a, "banking")
-        self.assertEqual(finish_job(self.ctx, job), "done")  # a rest pass ends done
+        for user, inj in pairs_for(self.ctx, job):
+            self.done(run_id, a, "banking", user, inj or "")
+        self.assertEqual(finish_job(self.ctx, job), "done")  # a rest pass that left no pair ends done
         self.error(run_id, a, "banking", "user_task_0")
         retry_errors(self.ctx, self.exp_id)
         job = self.job(run_id, a, "banking")
-        for user, inj in pairs_for(self.ctx, dict(job, want="rest")):
-            self.done(run_id, a, "banking", user, inj or "")
         self.assertEqual(finish_job(self.ctx, job), "done")  # an errors pass with no pair left ends done
         job = self.job(run_id, a, "banking")
         self.assertEqual((job["status"], job["want"]), ("done", "rest"))
+
+    def test_rest_pass_with_pairs_left_pauses(self):
+        # R11: a runner that said done and exited 0 but left pairs with no row does not make the job done (resume never
+        # requeues a done job, so those pairs would never run); it is paused, want rest, and 이어서 돌리기 runs them.
+        a = self.model()
+        run_id = self.start(["banking"])["run_id"]
+        self.app.update_agentdojo_job(run_id, a, "banking", status="running")
+        job = self.job(run_id, a, "banking")
+        self.done(run_id, a, "banking", "user_task_0")
+        self.error(run_id, a, "banking", "user_task_0", "injection_task_0")
+        self.assertEqual(finish_job(self.ctx, job), "paused")
+        job = self.job(run_id, a, "banking")
+        self.assertEqual((job["status"], job["want"], job["note"]), ("paused", "rest", None))
+        self.assertEqual(len(pairs_for(self.ctx, job)), 158)
+
+        resume(self.ctx, self.exp_id)
+        job = self.job(run_id, a, "banking")
+        for user, inj in pairs_for(self.ctx, job):
+            self.done(run_id, a, "banking", user, inj or "")
+        self.assertEqual(finish_job(self.ctx, job), "done")
 
 
 class RunStatusTest(Base):

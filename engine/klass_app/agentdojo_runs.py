@@ -12,7 +12,7 @@ The changes made here, each under the store's lock:
   pause         queued, running -> paused, then the scheduler halts the run's children
   resume        paused, failed -> queued, note and detail cleared, want kept (a failed setup may be transient)
   retry_errors  a job with error rows -> queued, want errors
-  finish_job    a clean end -> done; an errors pass that left pairs with no row -> paused; want rest either way
+  finish_job    a clean end -> done, but paused when pairs with no row are left; want rest either way
 The scheduler (ctx.agentdojo) makes the rest: queued -> running at spawn, and paused or failed when a runner stops.
 """
 from __future__ import annotations
@@ -118,11 +118,12 @@ def pairs_for(ctx, job: dict) -> List[list]:
 
 
 def finish_job(ctx, job: dict) -> str:
-    """Set and return the status of a job whose runner said done and exited 0: done, unless it was an errors pass and
-    pairs with no row are left (a job paused before its errors were retried); that job goes back to paused, so
-    이어서 돌리기 runs those pairs. want is rest again either way."""
+    """Set and return the status of a job whose runner said done and exited 0 (or that had no pair to run): done only
+    when every pair has a row. With pairs left (an errors pass on a job paused before its errors were retried, or a
+    rest pass that missed some) it goes back to paused, so 이어서 돌리기 runs them; resume never requeues a done job.
+    want is rest again either way."""
     with ctx.app.lock:
-        left = job["want"] == "errors" and bool(pairs_for(ctx, dict(job, want="rest")))
+        left = bool(pairs_for(ctx, dict(job, want="rest")))
         status = "paused" if left else "done"
         _set(ctx, job, status=status, want="rest")
     return status
