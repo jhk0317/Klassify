@@ -14,12 +14,14 @@ def _need(body, key):
 
 
 def with_batch_status(ctx, exp):
-    """The experiment with each batch's status, which only the bench store knows."""
+    """The experiment with each batch's status, which only the bench store knows, and its AgentDojo run's id and
+    suites (None without one)."""
     for b in (exp or {}).get("batches", []):
         row = ctx.store.batch(b["batch_id"])
         b["status"] = row["status"] if row else None
     if exp is not None:
         exp.update(review.counts(ctx, exp))
+        exp["agentdojo"] = ctx.app.agentdojo_summary(exp["id"])
     return exp
 
 

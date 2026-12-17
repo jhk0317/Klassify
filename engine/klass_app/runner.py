@@ -410,12 +410,14 @@ def _sandbox_lost(ctx):
 
 
 def start_workers(ctx):
-    """Build and start the batch runner and the judge, and the sandbox's monitor. Batches the app paused when it last
-    quit carry on, and so do the queued ones; a "docker" one only once its sandbox is ready (with Docker off it stays
-    paused). A batch the user paused stays paused, and so does one that waited for its sandbox (resuming prepares
-    again). A second call does nothing."""
+    """Build and start the batch runner and the judge, the sandbox's monitor and the AgentDojo scheduler. Batches the
+    app paused when it last quit carry on, and so do the queued ones; a "docker" one only once its sandbox is ready
+    (with Docker off it stays paused). A batch the user paused stays paused, and so does one that waited for its sandbox
+    (resuming prepares again). A second call does nothing."""
     if ctx.sandbox is not None:
         ctx.sandbox.start()  # its own thread: Docker is first looked at after the ready line, never on the boot path
+    if ctx.agentdojo is not None:
+        ctx.agentdojo.start()  # its own thread; AgentDojo jobs left running when the app quit are queued again
     with _START_LOCK:
         if ctx.batches is not None:
             return

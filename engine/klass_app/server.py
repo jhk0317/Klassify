@@ -14,7 +14,9 @@ from urllib.parse import parse_qs, urlparse
 
 from bench.store import Store
 
-from . import routes_app, routes_review, routes_runs, routes_sandbox, runner  # noqa: F401  (importing the routes_* modules registers their routes; runner starts the workers)
+from . import routes_agentdojo, routes_app, routes_review, routes_runs, routes_sandbox, runner  # noqa: F401  (importing the routes_* modules registers their routes; runner starts the workers)
+from .agentdojo_env import AgentDojoEnv
+from .agentdojo_sched import AgentDojoScheduler
 from .appstore import AppStore
 from .probe import PROBE_VERSION
 from .probe_jobs import ProbeJobs  # also registers the probe routes
@@ -27,7 +29,8 @@ MAX_BODY = 4 * 1024 * 1024
 
 
 class Context:
-    """What route handlers see: the bench Store, the app store (Task 4), secrets, probe jobs (Task 7), the sandbox."""
+    """What route handlers see: the bench Store, the app store (Task 4), secrets, probe jobs (Task 7), the sandbox,
+    AgentDojo's environment and scheduler."""
 
     def __init__(self, data_dir, store, secrets, engine_version, seed_mismatch, app=None):
         self.data_dir = data_dir
@@ -41,10 +44,16 @@ class Context:
         self.judges = None
         self.judge_note = None  # {"code": "key" | "credit" | "other"} while the judge cannot decide
         self.sandbox = None  # SandboxManager: Docker, the images, the executor process
+        self.agentdojo_env = None  # AgentDojoEnv: the one of this data folder, shared by the routes and the scheduler
+        self.agentdojo = None  # AgentDojoScheduler: AgentDojo's runner processes
 
     def close(self):
         if self.sandbox is not None:  # first: the executor and any prepare stop before the workers and stores
             self.sandbox.stop()
+        if self.agentdojo is not None:  # the runners end and their readers stop writing before the stores close
+            self.agentdojo.stop()
+        if self.agentdojo_env is not None:  # an install the engine's exit would cut off ends cancelled
+            self.agentdojo_env.cancel()
         for worker in (self.batches, self.judges):
             if worker is not None:
                 worker.stop()
@@ -62,6 +71,10 @@ def build_context(data_dir, seed_path, *, workers=True):
     ctx.app.mark_interrupted()  # a probe still "running" at start was cut off when the app last quit
     ctx.probes = ProbeJobs(ctx)
     ctx.sandbox = SandboxManager(ctx)  # asks Docker nothing until its monitor runs, which start_workers starts
+    # One environment per data folder (its constructor removes an env-* folder without a marker, so a second one would
+    # take this one's running install for a cut-off one); the scheduler's thread starts with the workers.
+    ctx.agentdojo_env = AgentDojoEnv(data_dir)
+    ctx.agentdojo = AgentDojoScheduler(ctx)
     if workers:
         runner.start_workers(ctx)
     return ctx

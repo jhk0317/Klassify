@@ -234,6 +234,7 @@ class AppStore:
             exp["model_count"] = len(models)
             exp["model_labels"] = [m["label"] for m in models]
             exp["step"] = experiment_step({"models": models, "batches": self.batches(exp["id"])})
+            exp["agentdojo"] = self.agentdojo_summary(exp["id"])
             out.append(exp)
         return out
 
@@ -313,6 +314,11 @@ class AppStore:
         if row is not None:
             row["suites"] = json.loads(row["suites"])
         return row
+
+    def agentdojo_summary(self, experiment_id):
+        """{"run_id", "suites"} of the experiment's AgentDojo run, or None: what an experiment's payload carries."""
+        run = self.agentdojo_run(experiment_id)
+        return None if run is None else {"run_id": run["run_id"], "suites": run["suites"]}
 
     def add_agentdojo_jobs(self, run_id, jobs):
         """Add jobs ({endpoint_id, suite, status} and any AGENTDOJO_JOB_FIELDS; want defaults to rest) in list order.
