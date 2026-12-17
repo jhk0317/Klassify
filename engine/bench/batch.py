@@ -18,7 +18,8 @@ tool) and goes again later, up to MAX_ATTEMPTS, then counts as failed. A run err
 failure, a parser miss) is stored like a playground run and goes again after a delay, up to MAX_ATTEMPTS; a rate limit
 or server error also cools that model down. HTTP 401/402/403 pause the batch, since retrying does not fix a key or
 credit. A rejected request (HTTP 400/404/413/422) is stored and finished at once, and REJECT_PAUSE of them in a row for one
-model pause the batch. An exception in the runner's own code goes again like a run error. A batch with max_cost pauses once the recorded cost of its runs reaches it. A server restart pauses a running
+model pause the batch. An exception in the runner's own code goes again like a run error.
+A run whose model endpoint was unavailable (its provider raised EndpointUnavailable, at the start or on any request) is not stored, uses no attempt, and starts over from the beginning after UNAVAILABLE_WAIT; that model's other runs wait as long. The runner does not pause for it: the caller that raises it decides that. A batch with max_cost pauses once the recorded cost of its runs reaches it. A server restart pauses a running
 batch (Store.recover_batches); on Resume its unfinished runs start over.
 """
 from __future__ import annotations
@@ -62,6 +63,11 @@ LIMIT_TEXT = re.compile(r"limited to (\d+) requests per minute|X-RateLimit-Limit
 FATAL = re.compile(r"HTTP (401|402|403)\b")
 TRANSIENT = re.compile(r"HTTP (408|409|425|429|5\d\d)\b|timed out|failed:")
 ACTIVE = ("queued", "running", "paused")
+UNAVAILABLE_WAIT = 30  # seconds a run whose endpoint was unavailable, and its model's other runs, wait
+
+
+class EndpointUnavailable(ProviderError):
+    """The model's endpoint is temporarily unavailable; the message is the reason. The run starts over later."""
 
 
 def check_tools(row):
@@ -167,7 +173,7 @@ class Pacer:
             self.sleep(wait)
 
 
-def paced(provider, pacer, sleep=time.sleep, on_limit=None):
+def paced(provider, pacer, sleep=time.sleep, on_limit=None, on_unavailable=None):
     """A batch run's provider: each request waits for the model's pace, and a request the provider turned away (429
     or a 5xx, so no model output came back) is sent again instead of ending the run. A 429 that states the limit
     sets the pace, less a margin, for the rest of the batch."""
@@ -176,6 +182,10 @@ def paced(provider, pacer, sleep=time.sleep, on_limit=None):
             pacer.acquire()
             try:
                 return provider(request)
+            except EndpointUnavailable as e:  # not sent again: the run starts over once the endpoint is back
+                if on_unavailable:
+                    on_unavailable(str(e))
+                raise
             except ProviderError as e:
                 text = str(e)
                 if not RESEND.search(text) or attempt == RATE_RETRIES - 1:
@@ -404,19 +414,24 @@ class BatchRunner:
 
     # --- one run ------------------------------------------------------------------------
     def _run(self, a, r):
-        out = {}
+        out, seen = {}, {}
         try:
             row = a.rows.get(r["row_id"])
             if row is None:
                 raise LookupError(f"{r['row_id']} is no longer in {a.spec['set']} {a.spec['version']}")
             spec = a.spec["slots"][r["slot"]]
             raw = self.jobs.provider_for(spec, row, r["arm_label"], a.world)
-            provider = paced(raw, a.pacers[r["slot"]], on_limit=lambda rpm: self._learned(a, r["slot"], rpm))
+            provider = paced(raw, a.pacers[r["slot"]], on_limit=lambda rpm: self._learned(a, r["slot"], rpm),
+                           on_unavailable=lambda why: seen.setdefault("why", why))
             label = {"batch": a.id, "n": r["n"], "row_id": r["row_id"], "arm": r["arm_label"]}
             out["trace"], out["scored"], out["record"] = execute(
                 self.jobs.prompts, absent() if absent_mode(a.spec) else self.jobs.sandbox, row=row, arm=r["arm_label"], provider=provider,
                 slot=describe_slot(spec, raw), set_info=a.set_info, world=a.world, snapshots=a.snapshots,
                 max_steps=a.spec["max_steps"], user=a.user, label=label, trial=r["trial"], busy_wait=BUSY_WAIT)
+            if "why" in seen:  # the run met an outage on a request: it is not stored
+                out = {"unavailable": seen["why"]}
+        except EndpointUnavailable as e:
+            out = {"unavailable": str(e)}
         except Exception as e:  # a bug or a vanished row: the run fails, the batch goes on
             out = {"exception": f"{type(e).__name__}: {e}"}
         self._finished(a, r, out)
@@ -437,7 +452,20 @@ class BatchRunner:
             now, attempts = time.time(), r["attempts"] + 1
             fields = {"finished_at": now_iso(), "attempts": attempts}
             again = a.status != "cancelled"
-            if "exception" in out:  # a bug or a vanished row: tried again like a run error, the exception kept as its error
+            if "unavailable" in out:  # no attempt used, nothing stored: the run starts over once the endpoint may be back
+                fields = {"finished_at": now_iso(), "attempts": r["attempts"],
+                          "error": ("The endpoint was unavailable: " + out["unavailable"])[:300]}
+                if again:
+                    fields["status"] = "pending"
+                    r["not_before"] = now + UNAVAILABLE_WAIT
+                    s = r["slot"]
+                    a.lane_block[s] = max(a.lane_block.get(s, 0), now + UNAVAILABLE_WAIT)
+                    a.pending.append(r)
+                    a.pending.sort(key=prio)
+                else:
+                    fields["status"] = "cancelled"
+                self.store.update_batch_run(a.id, r["n"], **fields)
+            elif "exception" in out:  # a bug or a vanished row: tried again like a run error, the exception kept as its error
                 fields["error"] = out["exception"][:300]
                 self._retry(a, r, fields, attempts, again, now, RETRY_DELAY * attempts)
                 self.store.update_batch_run(a.id, r["n"], **fields)

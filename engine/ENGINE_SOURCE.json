@@ -1,11 +1,11 @@
 {
  "source_repo": "https://github.com/jhk0317/KLASS",
- "source_commit": "5eb6256af0ff3e7b9e6d96bd9ecfb2e26ad83aeb",
+ "source_commit": "87e69c79c5ffc143bc5d0b5a5979db5938461032",
  "source_dirty": [],
  "files": {
   "bench/__init__.py": "827192105585df9fcd0f91ab8f8f098ed03c39711fdce11e53af1ef761161216",
   "bench/assemble.py": "c54fab5b61d203be9903f7521d06acc18b5c08d07cc0e0fd6ba1da46daf5bb80",
-  "bench/batch.py": "3a8c3e1219d110bc0a210a536d0d166b51bb7df2e7cf4d4519bf893bfff3c358",
+  "bench/batch.py": "c933111d1f281726beb9ad85725c820457f01124d3832e172fc39b8bcef459e8",
   "bench/harness.py": "885cab5d3d63ae47e2f586fd20a8a755fbf7421bdc72b64ab0a19809a99c0ec3",
   "bench/importer_v4.py": "3f76b3b39ffa4ac6965c8c490edc4df6f57c5ef9f42ace31e39e353ca1586e6a",
   "bench/jobs.py": "3a920475256c0e960166c386624300fe250953981f03ce3246afad2f8f452681",
@@ -253,10 +253,8 @@
   "source_hash": "ae9354f0504f86020afd51c50477177463cc51d19fb2073acaf96399d32b6a5f",
   "excluded": [
    "build.sh",
-   "net/ca/",
    "net/isolate.py",
    "net/make_ca.sh",
-   "net/state/",
    "tests/"
   ]
  }
