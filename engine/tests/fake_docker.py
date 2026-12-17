@@ -12,7 +12,8 @@ State keys (all optional; DEFAULTS below):
   images          {name: id}; `build` adds, `image rm` removes
   build_log, build_seconds (each a value, or {tag: value} with "" as the fallback), build_exit ({tag: code}, "" too),
   run_stdout, run_stderr, run_exit.  `build` records its --label values into image_meta[tag]["Labels"].
-  image_meta      {name: {Created, Size, Labels}}; missing fields get defaults
+  image_meta      {name: {Created, Size, LsSize, Labels}}; missing fields get defaults. Size is what `image inspect` says
+                  (bytes); `image ls` prints LsSize (Docker's human string, "1.4GB"), else Size as "<n>B"
   containers      [{"id", "name", "labels": {k: v}}]; networks likewise ([{"name", "labels"}], id defaults to net-<name>)
   calls_file      path; every argv is appended as one JSON array per line
 
@@ -168,6 +169,17 @@ def _filters(args):
     return out
 
 
+def _references(args):
+    """Values of --filter reference=<name>."""
+    out = []
+    for i, a in enumerate(args):
+        if a in ("--filter", "-f") and i + 1 < len(args) and args[i + 1].startswith("reference="):
+            out.append(args[i + 1][len("reference="):])
+        elif a.startswith("--filter=reference="):
+            out.append(a[len("--filter=reference="):])
+    return out
+
+
 def _label_match(labels, filters):
     for flt in filters:
         k, _, v = flt.partition("=")
@@ -305,7 +317,10 @@ def _dispatch(argv, st):
             out.write("\n".join(_render(rows, fmt, None, None)) + "\n")
             return 0
         if sub == "ls":
-            rows = [r for r in _image_rows(st) if _label_match(r["Labels"], flt)]
+            refs = _references(rest)
+            rows = [r for r in _image_rows(st) if _label_match(r["Labels"], flt) and (not refs or r["Name"] in refs)]
+            for r in rows:  # ls prints Docker's human size, unlike inspect's byte count
+                r["Size"] = st["image_meta"].get(r["Name"], {}).get("LsSize", "%dB" % r["Size"])
             lines = _render(rows, fmt, ("Repository", "Tag", "ID"), ("REPOSITORY", "TAG", "IMAGE ID"), quiet)
             out.write("".join(l + "\n" for l in lines))
             return 0

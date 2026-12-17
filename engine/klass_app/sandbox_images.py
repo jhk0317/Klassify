@@ -89,6 +89,30 @@ def _ca_matches(docker, names, want):
     return True
 
 
+_UNITS = {"B": 1, "KB": 1000, "MB": 1000 ** 2, "GB": 1000 ** 3, "TB": 1000 ** 4, "PB": 1000 ** 5}
+
+
+def parse_size(text):
+    """Bytes in Docker's human size ("1.4GB", "214MB", "5.3kB", "0B": go-units, decimal), or None."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)\s*", text or "")
+    unit = _UNITS.get(m.group(2).upper()) if m else None
+    return None if unit is None else int(round(float(m.group(1)) * unit))
+
+
+def _disk_size(docker, name):
+    """Unpacked size of one image, counting its parent layers. `image inspect .Size` is that on the classic image store
+    but the compressed content size on the containerd one (Docker Engine 29 default), so ask `image ls` first, which
+    prints the unpacked size on both, and keep inspect as the fallback. None when neither answers."""
+    out = _run(docker, ["image", "ls", "--filter", "reference=" + name, "--format", "{{.Size}}"])
+    size = parse_size(out.splitlines()[0]) if out else None
+    if size is None:
+        try:
+            size = int(_run(docker, ["image", "inspect", "--format", "{{.Size}}", name]))
+        except (TypeError, ValueError):
+            return None
+    return size
+
+
 def status(docker, tag, data_dir):
     """{"state", "images" {name: id}, "size_bytes", "names"}. ready: this install's four images exist, and the CA-bearing
     ones carry its CA. stale: not ready, but an image built for this install's CA under an older tag exists (the app
@@ -107,11 +131,10 @@ def status(docker, tag, data_dir):
     if len(images) == len(names) and _ca_matches(docker, names, fp):
         total = 0  # .Size counts parent layers: office already holds sandbox and base, so add only fakenet
         for name in (names["office"], names["fakenet"]):
-            size = _run(docker, ["image", "inspect", "--format", "{{.Size}}", name])
-            try:
-                total += int(size)
-            except (TypeError, ValueError):
+            size = _disk_size(docker, name)
+            if size is None:
                 return dict(out, state="ready")
+            total += size
         return dict(out, state="ready", size_bytes=total)
     if docker and set(_labelled(docker, "klassify.sandbox.ca=" + fp)) - set(names.values()):
         return dict(out, state="stale")

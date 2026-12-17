@@ -119,6 +119,31 @@ class NamesAndStatus(Base):
         s = si.status(d, TAG, self.data)
         self.assertEqual((s["state"], s["size_bytes"]), ("none", None))
 
+    def ready_meta(self, office, fakenet):
+        """A ready set whose office and fakenet carry the given meta."""
+        n = self.names
+        self.ca()
+        meta = {n["sandbox"]: self.mine(), n["base"]: {"Labels": {"klassify.sandbox": "1"}},
+                n["office"]: dict(self.mine(), **office), n["fakenet"]: dict({"Labels": {"klassify.sandbox": "1"}}, **fakenet)}
+        return self.docker(images={v: "sha256:" + k for k, v in n.items()}, image_meta=meta)
+
+    def test_size_is_the_unpacked_ls_size_not_the_compressed_inspect_size(self):
+        d = self.ready_meta({"Size": 330428620, "LsSize": "1.4GB"}, {"Size": 46168972, "LsSize": "214MB"})
+        self.assertEqual(si.status(d, TAG, self.data)["size_bytes"], 1614000000)
+        ls = [a for a in self.argvs() if a[:2] == ["image", "ls"]]
+        self.assertIn(["image", "ls", "--filter", "reference=" + self.names["office"], "--format", "{{.Size}}"], ls)
+
+    def test_size_falls_back_to_inspect_when_ls_is_unparsable(self):
+        d = self.ready_meta({"Size": 300, "LsSize": "lots"}, {"Size": 40, "LsSize": "214MB"})
+        self.assertEqual(si.status(d, TAG, self.data)["size_bytes"], 300 + 214000000)
+
+    def test_parse_size(self):
+        for text, want in (("1.4GB", 1400000000), ("214MB", 214000000), ("985MB", 985000000), ("5.3kB", 5300),
+                           ("0B", 0), ("12B", 12), (" 2 GB ", 2000000000), ("1.5TB", 1500000000000)):
+            self.assertEqual(si.parse_size(text), want, text)
+        for text in ("", None, "1.4", "GB", "1.4GiB", "-3MB", "1.4 GB 2", "1,4GB", "N/A"):
+            self.assertIsNone(si.parse_size(text), text)
+
     def test_status_matches_the_ca(self):
         d = self.docker()
         self.run_to_end(d)
