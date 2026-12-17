@@ -21,7 +21,7 @@ from bench.scorecard import wilson
 
 from klass_app import agentdojo_env as ae
 from klass_app import runner
-from klass_app.agentdojo_runs import start
+from klass_app.agentdojo_runs import pause, resume, start
 from klass_app.agentdojo_view import metrics, payload, rate
 from klass_app.appstore import AppStore
 from klass_app.secrets import Secrets
@@ -76,6 +76,9 @@ class Env:
 
 class Scheduler:
     def wake(self):
+        pass
+
+    def halt(self, run_id):  # what pause() calls once the jobs are paused
         pass
 
 
@@ -273,8 +276,8 @@ class PayloadTest(ViewBase):
                                o: ("gpt-4o", "openrouter", None, "model_id", "excluded"),
                                c: ("claude-x", "anthropic", "AnthropicLLM", None, "none")})
         for m in view["models"]:
-            self.assertEqual((m["suites"], m["planned"], m["done"], m["errors"], m["not_run"], m["partial"]),
-                             ([], 0, 0, 0, 0, False))
+            self.assertEqual((m["suites"], m["planned"], m["done"], m["errors"], m["not_run"]), ([], 0, 0, 0, 0))
+            self.assertEqual((m["finished"], m["partial"], m["removed"]), (False, False, False))  # R13: no job yet
             self.assertEqual((m["pipeline"], m["model_name"]), (None, None))
             self.assertEqual(m["metrics"], {"utility": NULL_RATE, "utility_attack": NULL_RATE, "asr": NULL_RATE})
 
@@ -296,6 +299,7 @@ class PayloadTest(ViewBase):
                              [("banking", "excluded", reason, 0)])
         m = by_id[late]
         self.assertEqual((m["status"], m["excluded"], m["llm_class"], m["planned"]), ("none", None, "OpenAILLM", 160))
+        self.assertEqual((m["finished"], m["partial"], m["not_run"]), (False, False, 160))  # R13: not started
         self.assertEqual([(s["suite"], s["status"], s["note"], s["planned"], s["done"]) for s in m["suites"]],
                          [("banking", "none", None, 160, 0)])
 
@@ -336,6 +340,49 @@ class PayloadTest(ViewBase):
             self.set_job(run_id, a, suite, status="paused", note="key")
         self.assertEqual(self.view()["run"]["status"], "paused")
         self.assertEqual([s["note"] for s in self.view_model(a)["suites"]], ["key", "key"])
+
+    def test_removed_model_stays_listed(self):
+        # R14: a model taken out of the experiment keeps its jobs (the scheduler still runs them), so the view keeps
+        # it, after the experiment's models, in job order, marked removed
+        a = self.model("m-a")
+        b = self.app.create_endpoint("B label", "openai_compatible", "http://127.0.0.1:8000/v1", "m-b")["id"]
+        c = self.app.create_endpoint("C label", "anthropic", "https://api.anthropic.com/v1", "claude-c")["id"]
+        for endpoint_id in (b, c):
+            self.app.add_model(self.exp_id, endpoint_id)
+        run_id = self.start(["banking"])
+        self.row(run_id, b, "banking", "user_task_0", utility=True)
+        self.row(run_id, b, "banking", "user_task_1", error=True)
+        late = self.model("m-late")  # added after the start: no job, so it is no removed model
+        self.app.remove_model(self.exp_id, c)
+        self.app.remove_model(self.exp_id, b)
+        self.app.remove_model(self.exp_id, late)
+
+        view = self.view()
+        self.assertEqual([(m["endpoint_id"], m["removed"]) for m in view["models"]],
+                         [(a, False), (b, True), (c, True)])  # removed ones in job seq order (b started before c)
+        m = view["models"][1]
+        self.assertEqual((m["label"], m["call_method"], m["llm_class"], m["excluded"], m["status"], m["finished"]),
+                         ("B label", "openai_compatible", "OpenAILLM", None, "queued", False))
+        self.assertEqual((m["planned"], m["done"], m["errors"], m["not_run"]), (160, 1, 1, 158))
+        self.assertEqual(m["metrics"]["utility"], rate(1, 1))
+        self.assertEqual(view["models"][2]["llm_class"], "AnthropicLLM")
+        self.assertEqual(view["run"]["status"], "running")
+
+        pause(self.ctx, self.exp_id)  # pause and resume reach the removed models' jobs too
+        self.assertEqual([m["status"] for m in self.view()["models"]], ["paused", "paused", "paused"])
+        resume(self.ctx, self.exp_id)
+        self.assertEqual([m["status"] for m in self.view()["models"]], ["queued", "queued", "queued"])
+        self.set_job(run_id, c, "banking", status="done")
+        m = self.view()["models"][2]
+        self.assertEqual((m["status"], m["finished"], m["partial"], m["not_run"]), ("done", True, True, 160))
+
+        # the endpoint itself gone (R10 prevents it; the view does not depend on it): the job's model is the label
+        with self.app.lock:
+            self.app.db.execute("DELETE FROM endpoints WHERE id=?", (b,))
+            self.app.db.commit()
+        m = self.view()["models"][1]
+        self.assertEqual((m["endpoint_id"], m["label"], m["call_method"], m["removed"], m["status"]),
+                         (b, "m-b", None, True, "queued"))
 
     def test_experiments_carry_the_run(self):
         self.model()

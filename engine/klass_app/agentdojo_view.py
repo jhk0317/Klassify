@@ -73,10 +73,11 @@ def _suite(suite: str, job: Optional[dict], excluded: Optional[str], rows: List[
             "errors": sum(1 for r in rows if r["status"] == "error"), "metrics": metrics(rows)}
 
 
-def _model(model: dict, run: Optional[dict], run_partial: bool, jobs: List[dict],
+def _model(model: dict, removed: bool, run: Optional[dict], run_partial: bool, jobs: List[dict],
            rows: Dict[str, List[dict]]) -> dict:
-    """One experiment model: jobs are its jobs, rows its task rows by suite. llm_class and the reason it is excluded
-    come from its jobs once it has some, else from spec_for (R9: an id spec_for cannot read is excluded as model_id)."""
+    """One model (an endpoint: id, label, call_method; and model for spec_for): jobs are its jobs, rows its task rows by
+    suite. llm_class and the reason it is excluded come from its jobs once it has some, else from spec_for (R9: an id
+    spec_for cannot read is excluded as model_id). Only a model with jobs can be finished or partial (R13)."""
     if jobs:
         excluded = next((j["note"] for j in jobs if j["status"] == "excluded"), None)
         llm_class = next((j["llm_class"] for j in jobs if j["llm_class"]), None)
@@ -90,19 +91,30 @@ def _model(model: dict, run: Optional[dict], run_partial: bool, jobs: List[dict]
     status = next((s for s in BY_ACTIVITY if s in statuses), "excluded" if excluded is not None else "none")
     pairs, done, errors = (sum(s[name] for s in suites) for name in ("planned", "done", "errors"))
     not_run = max(0, pairs - done - errors)
-    finished = not statuses & set(UNFINISHED)
+    finished = bool(jobs) and not statuses & set(UNFINISHED)
     return {"endpoint_id": model["id"], "label": model["label"], "call_method": model["call_method"],
-            "llm_class": llm_class, "excluded": excluded,
+            "removed": removed, "llm_class": llm_class, "excluded": excluded,
             "pipeline": next((j["pipeline"] for j in jobs if j["pipeline"]), None),
             "model_name": next((j["model_name"] for j in jobs if j["model_name"]), None),
             "status": status, "planned": pairs, "done": done, "errors": errors, "not_run": not_run,
-            "finished": finished, "partial": run_partial or (finished and not_run > 0),
+            "finished": finished, "partial": bool(jobs) and (run_partial or (finished and not_run > 0)),
             "metrics": metrics([r for s in names for r in rows.get(s, [])]), "suites": suites}
 
 
+def _removed(ctx, endpoint_id: str, jobs: List[dict]) -> dict:
+    """A model taken out of the experiment after its jobs were made, as _model needs it: its endpoint, or (the
+    endpoint gone, which R10 prevents) the job's model as its label."""
+    endpoint = ctx.app.endpoint(endpoint_id)
+    if endpoint is not None:
+        return endpoint
+    return {"id": endpoint_id, "label": next((j["model"] for j in jobs if j["model"]), endpoint_id),
+            "call_method": None}
+
+
 def payload(ctx, experiment: dict) -> dict:
-    """GET /v1/experiments/{id}/agentdojo. experiment is AppStore.experiment's answer; models follow its order and are
-    listed also before a run."""
+    """GET /v1/experiments/{id}/agentdojo. experiment is AppStore.experiment's answer. models lists its models in its
+    order, also before a run, then each endpoint that has jobs in the run but is no longer one of its models (R14: the
+    scheduler still runs those jobs), in job order, with removed true."""
     run = ctx.app.agentdojo_run(experiment["id"])
     jobs = {}  # type: Dict[str, List[dict]]
     rows = {}  # type: Dict[str, Dict[str, List[dict]]]
@@ -113,6 +125,10 @@ def payload(ctx, experiment: dict) -> dict:
             rows.setdefault(row["endpoint_id"], {}).setdefault(row["suite"], []).append(row)
     run_view = _run(ctx, run) if run is not None else None
     run_partial = bool(run_view and run_view["partial"])
+    models = [(m, False) for m in experiment["models"]]
+    listed = {m["id"] for m in experiment["models"]}
+    models += [(_removed(ctx, endpoint_id, model_jobs), True) for endpoint_id, model_jobs in jobs.items()
+               if endpoint_id not in listed]  # jobs holds the endpoints in the order of their first job
     return {"env": env_status(ctx.agentdojo_env.status()), "run": run_view,
-            "models": [_model(m, run, run_partial, jobs.get(m["id"], []), rows.get(m["id"], {}))
-                       for m in experiment["models"]]}
+            "models": [_model(m, removed, run, run_partial, jobs.get(m["id"], []), rows.get(m["id"], {}))
+                       for m, removed in models]}
