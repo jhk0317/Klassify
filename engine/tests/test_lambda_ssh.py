@@ -294,6 +294,33 @@ class RemoteTest(SshTestBase):
         self.assertEqual(res.code, 255)
         self.assertIn("Connection refused", res.err)
 
+    def test_the_instance_ip_is_hidden_in_output(self):
+        # ssh names the host in its errors; the IP never reaches a stored error or a route payload (R-P4-4)
+        fake_ssh.edit(self.state, lambda st: st.update(connect_fail=True))
+        res = self.remote().run("gpu")
+        self.assertNotIn(IP, res.err)
+        self.assertIn("[key]", res.err)
+        with self.assertRaises(lambda_ssh.SshError) as cm:
+            self.remote().upload_script()
+        self.assertNotIn(IP, str(cm.exception))
+
+    def test_run_takes_numbers_as_arguments(self):
+        res = self.remote().run("vllm_start", [IMAGE, REPO, SHA, "bfloat16", 32768, 2, "hermes", "-", 0])
+        self.assertEqual(res.code, 0)
+        self.assertEqual(self.ssh_records()[-1]["argv"][-1].split()[-6:], ["bfloat16", "32768", "2", "hermes", "-", "0"])
+
+    def test_a_missing_ssh_binary_is_a_failure_not_an_exception(self):
+        with mock.patch.dict(os.environ, {"KLASS_SSH": os.path.join(self.tmp, "no-such-ssh")}):
+            res = self.remote().run("gpu")
+            self.assertFalse(res.ok)
+            self.assertNotEqual(res.code, 0)
+            with self.assertRaises(lambda_ssh.SshError) as cm:
+                self.remote().upload_script()
+            self.assertEqual(cm.exception.code, "ssh_failed")
+            with self.assertRaises(lambda_ssh.SshError) as cm:
+                self.remote().tunnel(lambda_ssh.free_port())
+            self.assertEqual(cm.exception.code, "ssh_failed")
+
 
 class TunnelTest(SshTestBase):
     def test_tunnel_serves_the_fake_and_ends_on_close(self):

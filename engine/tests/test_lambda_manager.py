@@ -1,0 +1,447 @@
+"""The Lambda manager launching a serving (phase 4, Task 8): the seven steps, the keys, retry, abort and cost.
+
+Everything runs against tests/lambda_fakes.py: the fake Lambda API, the fake Hugging Face Hub and the fake ssh with the
+fake vLLM behind its tunnel. Nothing reaches a network, a real ssh or an instance; ssh-keygen runs locally. The manager
+polls every 0.05 s and the fake instance boots in 0.2 s.
+"""
+import hashlib
+import json
+import os
+import shlex
+import socket
+import tempfile
+import threading
+import unittest
+
+from klass_app import lambda_manager
+from klass_app.hf_check import DOWNLOAD_EXCLUDE
+from klass_app.lambda_manager import IMAGE, STEP_NAMES, cost_cents
+from tests.lambda_fakes import DIGEST, HF_TOKEN, LAMBDA_KEY, REPO, VLLM_KEY, LambdaFakes
+
+A6000 = {"instance_type": "gpu_1x_a6000", "region": "us-west-1"}
+A10 = {"instance_type": "gpu_1x_a10", "region": "us-east-1"}
+VIEW_FIELDS = {"id", "endpoint_id", "repo", "instance_type", "gpu", "gpus", "region", "price_cents_per_hour", "state",
+               "step", "steps", "reason", "billable", "spent_cents", "first_healthy", "idle_ends_at", "kept_for_paused",
+               "in_use", "probe_id", "download", "log_tail"}
+FULL_PASS = {"version": "probe-1", "ok": True, "passed": 9, "total": 9,
+             "checks": [{"n": n, "key": "k%d" % n, "status": "pass"} for n in range(1, 10)]}
+
+
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def remote_args(call):
+    """The step's arguments from a recorded ssh call (the remote command is the last argv entry)."""
+    return shlex.split(call["argv"][-1])[5:]
+
+
+class ManagerTestBase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="klass-lambda-mgr-")
+        self.addCleanup(tmp.cleanup)
+        self.fakes = LambdaFakes(os.path.realpath(tmp.name))
+        self.addCleanup(self.fakes.close)
+        self.ctx = self.fakes.ctx()
+        self.mgr = self.ctx.lambda_mgr
+        self.events = []
+        self.mgr.on_ready(lambda eid: self.events.append(("ready", eid)))
+        self.mgr.on_lost(lambda eid, code: self.events.append(("lost", eid, code)))
+        self.mgr.on_failed(lambda eid, reason: self.events.append(("failed", eid, reason)))
+
+    def serving(self, serving_id):
+        return self.ctx.app.serving(serving_id)
+
+    def until(self, serving_id, *statuses, timeout=20):
+        """The serving's row once its status is one of statuses."""
+        def reached():
+            row = self.serving(serving_id)
+            return row if row["status"] in statuses else None
+        return self.fakes.wait(reached, timeout)
+
+    def launch_to(self, endpoint, status, **kw):
+        view = self.mgr.launch(endpoint["id"], **dict(A6000, **kw))
+        return self.until(view["id"], status)
+
+    def probe_done(self, probe_id):
+        def finished():
+            probe = self.ctx.app.probe(probe_id)
+            return probe if probe and probe["status"] != "running" else None
+        return self.fakes.wait(finished, 30)
+
+    def worker_gone(self, serving_id):
+        self.fakes.wait(lambda: not any(t.name == "lambda-serving-" + serving_id and t.is_alive()
+                                        for t in threading.enumerate()))
+
+    def launches(self):
+        return [c for c in self.fakes.lambda_calls() if c["path"] == "/instance-operations/launch"]
+
+
+class LaunchTest(ManagerTestBase):
+    def test_launch_runs_seven_steps_to_ready(self):
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], **A6000)
+        self.assertEqual((view["state"], view["gpu"], view["price_cents_per_hour"]), ("launching", "A6000", 109))
+        sv = self.until(view["id"], "ready")
+        self.assertEqual([s["status"] for s in sv["steps"]], ["done"] * 7)
+        self.assertEqual(sv["step"], 7)
+        sid, url = self.mgr.current(ep["id"])
+        self.assertEqual(sid, view["id"])
+        self.assertRegex(url, r"^http://127\.0\.0\.1:\d+/v1$")
+        self.assertEqual(url, "http://127.0.0.1:%d/v1" % sv["local_port"])
+        probe = self.probe_done(sv["probe_id"])
+        self.assertEqual(probe["status"], "done")
+        self.assertTrue(probe["result"]["ok"])
+        self.assertIn(("ready", ep["id"]), self.events)
+
+        launches = self.launches()
+        self.assertEqual(len(launches), 1)
+        body = launches[0]["body"]
+        tags = {t["key"]: t["value"] for t in body["tags"]}
+        self.assertEqual(set(tags), {"klassify-install", "klassify-serving"})
+        self.assertEqual(tags["klassify-serving"], view["id"])
+        self.assertRegex(tags["klassify-install"], r"^[0-9a-f]{8}$")
+        self.assertEqual(body["image"]["family"], "lambda-stack-24-04")
+        self.assertEqual(body["name"], "klassify-Qwen2.5-1.5B-Instruct")
+        self.assertEqual(body["ssh_key_names"], ["klassify-" + tags["klassify-install"]])
+        self.assertIn("ed25519_private", body["user_data"])
+        self.assertEqual(sv["host_key"].split()[0], "ssh-ed25519")
+        self.assertIn(sv["host_key"], body["user_data"])
+
+        self.assertIn(sv["instance_id"], self.fakes.instances())
+        self.assertEqual((sv["gpu"], sv["gpus"], sv["driver"], sv["compat"], sv["watchdog"]),
+                         ("A6000", 1, "580.65.06", False, True))
+        self.assertIsNotNone(sv["first_healthy"])
+        self.assertIsNotNone(sv["last_heartbeat_at"])
+        self.assertEqual(sv["lambda_status"], "active")
+        self.assertEqual(sv["steps"][5]["detail"], {"model": REPO, "max_model_len": 32768, "version": "0.35.0",
+                                                    "image_digest": DIGEST})
+        # upload comes before gpu: the gpu step runs the helper the upload put there
+        steps = [c["step"] for c in self.fakes.ssh_calls() if c["step"] != "progress"]
+        self.assertEqual(steps, ["upload", "gpu", "tunnel", "pull", "watchdog_install", "heartbeat", "download",
+                                 "vllm_start", "vllm_info"])
+        revision = self.ctx.app.lambda_endpoint(ep["id"])["revision"]
+        self.assertEqual(remote_args(self.fakes.step_calls("pull")[0]), [IMAGE])
+        self.assertEqual(remote_args(self.fakes.step_calls("watchdog_install")[0]),
+                         [sv["instance_id"], self.fakes.lambda_base])
+        self.assertEqual(remote_args(self.fakes.step_calls("heartbeat")[0]), ["1", "12", "20"])
+        self.assertEqual(remote_args(self.fakes.step_calls("download")[0]),
+                         [IMAGE, REPO, revision] + list(DOWNLOAD_EXCLUDE))
+        self.assertEqual(remote_args(self.fakes.step_calls("vllm_start")[0]),
+                         [IMAGE, REPO, revision, "bfloat16", "32768", "1", "hermes", "-", "0"])
+
+    def test_second_launch_for_the_same_endpoint_is_refused(self):
+        ep = self.fakes.endpoint()
+        first = self.mgr.launch(ep["id"], **A6000)
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.launch(ep["id"], **A6000)
+        self.assertEqual(str(cm.exception), "serving_live")
+        self.until(first["id"], "ready")
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(len(self.ctx.app.servings(ep["id"])), 1)
+        self.assertTrue(self.mgr.abort(first["id"]))
+
+        # a double click from two places at once: one launch, the rest refused
+        results, gate = [], threading.Barrier(5)
+
+        def click():
+            gate.wait()
+            try:
+                results.append(self.mgr.launch(ep["id"], **A6000)["id"])
+            except ValueError as e:
+                results.append(str(e))
+        threads = [threading.Thread(target=click) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        started = [r for r in results if r != "serving_live"]
+        self.assertEqual((len(started), results.count("serving_live")), (1, 4))
+        self.until(started[0], "ready")
+        self.assertEqual(len(self.launches()), 2)
+
+    def test_no_capacity_fails_step_one(self):
+        ep = self.fakes.endpoint()
+        self.fakes.edit_lambda(lambda s: s.update(launch_error="capacity"))
+        sv = self.launch_to(ep, "failed")
+        self.assertEqual(sv["reason"], "no_capacity")
+        self.assertIsNone(sv["instance_id"])
+        self.assertEqual(sv["steps"][0]["status"], "fail")
+        self.assertEqual(self.fakes.instances(), {})
+        self.assertIn(("failed", ep["id"], "no_capacity"), self.events)
+        self.assertIsNone(self.mgr.current(ep["id"]))
+        self.assertFalse(self.mgr.view(sv)["billable"])
+
+    def test_a_new_launch_replaces_a_serving_that_failed_before_its_instance(self):
+        ep = self.fakes.endpoint()
+        self.fakes.edit_lambda(lambda s: s.update(launch_error="capacity"))
+        old = self.launch_to(ep, "failed")
+        self.fakes.edit_lambda(lambda s: s.update(launch_error=None))
+        with self.assertRaises(ValueError) as cm:  # a launch that never starts keeps the failed serving
+            self.mgr.launch(ep["id"], instance_type="gpu_1x_nothing", region="us-west-1")
+        self.assertEqual(str(cm.exception), "bad_instance_type")
+        self.assertEqual(self.serving(old["id"])["status"], "failed")
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.launch(ep["id"], instance_type="gpu_1x_nothing", region="us-west-1")
+        self.assertEqual(str(cm.exception), "bad_instance_type")  # not serving_live: it is still replaceable
+        new = self.mgr.launch(ep["id"], **A10)  # back to the GPU table, another type: not refused as serving_live
+        self.assertEqual((self.serving(old["id"])["status"], self.serving(old["id"])["end_reason"]), ("ended", "replaced"))
+        sv = self.until(new["id"], "ready")
+        self.assertEqual((sv["gpu"], sv["price_cents_per_hour"]), ("A10", 129))
+
+    def test_launch_refuses_without_what_it_needs(self):
+        ep = self.fakes.endpoint()
+        with self.assertRaises(LookupError):
+            self.mgr.launch("ep_00000000", **A6000)
+        api = self.ctx.app.create_endpoint("api", "openai_compatible", "http://127.0.0.1:9/v1", "m")
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.launch(api["id"], **A6000)
+        self.assertEqual(str(cm.exception), "not_lambda")
+        self.ctx.secrets.set("endpoint:" + ep["id"], None)
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.launch(ep["id"], **A6000)
+        self.assertEqual(str(cm.exception), "vllm_key_missing")
+        self.ctx.secrets.set("endpoint:" + ep["id"], VLLM_KEY)
+        self.ctx.secrets.set("lambda", None)
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.launch(ep["id"], **A6000)
+        self.assertEqual(str(cm.exception), "lambda_key_missing")
+        self.assertEqual(self.fakes.lambda_calls(), [])
+        self.assertEqual(self.ctx.app.servings(), [])
+
+    def test_old_driver(self):
+        ep = self.fakes.endpoint()
+        gpu = "driver=%s\ngpus=1\ngpu_name=NVIDIA RTX A6000\ngpu_mem_mib=49140\n"
+        for driver, compat in (("580.65.06", False), ("570.86.15", True)):
+            with self.subTest(driver=driver):
+                self.fakes.set_step("gpu", out=gpu % driver)
+                sv = self.launch_to(ep, "ready")
+                self.assertEqual((sv["driver"], sv["compat"]), (driver, compat))
+                self.assertEqual(remote_args(self.fakes.step_calls("vllm_start")[-1])[-1], "1" if compat else "0")
+                self.assertTrue(self.mgr.abort(sv["id"]))
+        self.fakes.set_step("gpu", out=gpu % "525.0")
+        sv = self.launch_to(ep, "failed")
+        self.assertEqual(sv["reason"], "driver_too_old")
+        self.assertEqual(sv["steps"][2]["status"], "fail")
+        self.assertEqual(sv["steps"][2]["detail"]["driver"], "525.0")
+        self.assertIn(sv["instance_id"], self.fakes.instances())  # still on: the user retries or terminates
+        self.assertTrue(self.mgr.view(sv)["billable"])
+        self.assertEqual(len(self.fakes.step_calls("pull")), 2)  # the failed one never got to step 4
+
+
+class KeyTest(ManagerTestBase):
+    def assert_nowhere(self, secret):
+        """Not in an ssh argv, a Lambda request body or path (the Lambda key is the Authorization header there), a
+        serving row or a view."""
+        for call in self.fakes.ssh_calls():
+            self.assertNotIn(secret, json.dumps(call["argv"]))
+        self.assertNotIn(secret, json.dumps([[c["path"], c["body"]] for c in self.fakes.lambda_calls()]))
+        self.assertNotIn(secret, json.dumps(self.ctx.app.servings()))
+        for row in self.ctx.app.servings():
+            self.assertNotIn(secret, json.dumps(self.mgr.view(row)))
+
+    def test_hf_token_only_on_stdin_and_cleared(self):
+        self.fakes.set_vllm(model="test/private")
+        ep = self.fakes.endpoint("test/private")
+        self.assertTrue(self.ctx.app.lambda_endpoint(ep["id"])["token_needed"])
+        sv = self.launch_to(ep, "ready")
+        downloads = self.fakes.step_calls("download")
+        self.assertEqual(len(downloads), 1)
+        self.assertEqual(downloads[0]["stdin_sha256"], sha(HF_TOKEN + "\n"))
+        detail = sv["steps"][4]["detail"]
+        self.assertTrue(detail["token_cleared"])
+        self.assertTrue(detail["token_sent"])
+        self.assert_nowhere(HF_TOKEN)
+        self.assertTrue(self.mgr.abort(sv["id"]))
+
+        self.fakes.set_vllm(model=REPO)
+        public = self.fakes.endpoint()
+        self.assertFalse(self.ctx.app.lambda_endpoint(public["id"])["token_needed"])
+        sv = self.launch_to(public, "ready")
+        self.assertEqual(self.fakes.step_calls("download")[-1]["stdin_sha256"], sha("\n"))
+        self.assertFalse(sv["steps"][4]["detail"]["token_sent"])
+        self.assert_nowhere(HF_TOKEN)
+
+    def test_token_left_fails_step_five(self):
+        self.fakes.set_step("download", out="token_left=1\n", code=3)
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "failed")
+        self.assertEqual(sv["reason"], "token_left")
+        self.assertEqual([s["status"] for s in sv["steps"]], ["done"] * 4 + ["fail", "wait", "wait"])
+        self.assertIn(("failed", ep["id"], "token_left"), self.events)
+        self.assertEqual(self.fakes.step_calls("vllm_start"), [])
+
+    def test_vllm_key_on_stdin_and_sent_to_the_server(self):
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "ready")
+        self.probe_done(sv["probe_id"])
+        starts = self.fakes.step_calls("vllm_start")
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0]["stdin_sha256"], sha(VLLM_KEY + "\n"))
+        self.assertEqual(self.fakes.step_calls("watchdog_install")[0]["stdin_sha256"], sha(LAMBDA_KEY + "\n"))
+        chats = [c for c in self.fakes.vllm_calls() if c["path"] == "/v1/chat/completions"]
+        self.assertTrue(chats)
+        self.assertEqual({c["auth"] for c in chats}, {"Bearer " + VLLM_KEY})
+        for secret in (VLLM_KEY, LAMBDA_KEY):
+            self.assert_nowhere(secret)
+        self.assertTrue(all(c["auth"] == "Bearer " + LAMBDA_KEY for c in self.fakes.lambda_calls()))
+
+    def test_view_has_no_ip_or_secret(self):
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "ready")
+        self.assertTrue(sv["ip"].startswith("203.0.113."))  # the row keeps it for ssh; no view does
+        view = self.mgr.view(self.serving(sv["id"]))
+        self.assertEqual(set(view), VIEW_FIELDS)
+        text = json.dumps(view)
+        for bad in ("203.0.113.", LAMBDA_KEY, HF_TOKEN, VLLM_KEY, "jupyter", "ssh-ed25519", "known_hosts"):
+            self.assertNotIn(bad, text)
+        total = self.ctx.app.lambda_endpoint(ep["id"])["download_bytes"]
+        self.assertEqual((view["repo"], view["state"], view["billable"], view["download"], view["log_tail"]),
+                         (REPO, "ready", True, {"bytes": total, "total": total}, None))
+        self.assertGreaterEqual(view["spent_cents"], 0.0)
+
+
+class RetryAbortTest(ManagerTestBase):
+    def test_failed_step_retries_from_that_step(self):
+        self.fakes.set_step("download", seconds=0.5)  # time to read the instance's IP before step 6
+        self.fakes.set_step("vllm_start", code=1, err="docker: boom\n")
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], **A6000)
+        ip = self.fakes.wait(lambda: self.serving(view["id"])["ip"])
+        shaped = "sk-" + "a" * 40
+        self.fakes.set_step("vllm_log", out="Traceback: key %s at %s, %s\nCUDA error\n" % (VLLM_KEY, ip, shaped))
+        sv = self.until(view["id"], "failed")
+        self.assertEqual((sv["reason"], sv["step"]), ("vllm_failed", 6))
+        self.assertEqual(sv["steps"][5]["status"], "fail")
+        log = self.mgr.view(sv)["log_tail"]
+        self.assertIn("CUDA error", log)
+        self.assertIn("[key]", log)
+        for bad in (VLLM_KEY, ip, shaped):
+            self.assertNotIn(bad, log)
+        self.assertNotIn(ip, json.dumps(self.mgr.view(sv)))
+        self.assertIn(("failed", ep["id"], "vllm_failed"), self.events)
+
+        self.fakes.clear_step("vllm_start")
+        view = self.mgr.retry(sv["id"])
+        self.assertEqual((view["state"], view["step"], view["reason"], view["log_tail"]), ("starting", 6, None, None))
+        with self.assertRaises(ValueError) as cm:  # a second retry while the first runs
+            self.mgr.retry(sv["id"])
+        self.assertEqual(str(cm.exception), "not_failed")
+        sv = self.until(sv["id"], "ready")
+        self.assertEqual([s["status"] for s in sv["steps"]], ["done"] * 7)
+        self.assertEqual(len(self.launches()), 1)
+        for step, count in (("upload", 1), ("gpu", 1), ("pull", 1), ("download", 1), ("vllm_start", 2)):
+            self.assertEqual(len(self.fakes.step_calls(step)), count, step)
+        self.assertEqual([e[0] for e in self.events], ["failed", "ready"])
+        self.assertEqual(self.mgr.current(ep["id"])[0], sv["id"])
+
+    def test_retry_refuses_what_did_not_fail(self):
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "ready")
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.retry(sv["id"])
+        self.assertEqual(str(cm.exception), "not_failed")
+        with self.assertRaises(LookupError):
+            self.mgr.retry("sv_00000000")
+
+    def test_abort_terminates(self):
+        # the user's 중단 (pre-flight F1: abort(); stop() is the engine's shutdown and never terminates)
+        self.fakes.set_step("download", seconds=1.0)
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], **A6000)
+        sv = self.until(view["id"], "downloading")
+        known_hosts = os.path.join(self.fakes.data_dir, "lambda", "known_hosts", sv["id"])
+        self.assertTrue(os.path.exists(known_hosts))
+        self.assertTrue(self.mgr.abort(sv["id"]))
+        row = self.serving(sv["id"])
+        self.assertEqual((row["status"], row["end_reason"]), ("ended", "stopped"))
+        self.assertIsNotNone(row["ended_at"])
+        self.assertEqual(self.fakes.instances(), {})
+        terminates = [c for c in self.fakes.lambda_calls() if c["path"] == "/instance-operations/terminate"]
+        self.assertEqual([c["body"]["instance_ids"] for c in terminates], [[sv["instance_id"]]])
+        self.assertIsNone(self.mgr.current(ep["id"]))
+        self.assertFalse(os.path.exists(known_hosts))
+        self.worker_gone(sv["id"])  # the download ends in the fake; the worker writes nothing after the abort
+        row = self.serving(sv["id"])
+        self.assertEqual(row["status"], "ended")
+        self.assertEqual(self.fakes.step_calls("vllm_start"), [])
+        self.assertFalse(self.mgr.view(row)["billable"])
+        self.assertEqual([e for e in self.events if e[0] == "failed"], [])
+
+    def test_stop_closes_tunnels_and_never_terminates(self):
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "ready")
+        self.probe_done(sv["probe_id"])
+        self.mgr.stop()
+        self.assertIn(sv["instance_id"], self.fakes.instances())
+        self.assertEqual(self.serving(sv["id"])["status"], "ready")
+        with self.assertRaises(OSError):  # the tunnel's ssh is gone, and the port with it
+            socket.create_connection(("127.0.0.1", sv["local_port"]), timeout=1).close()
+        self.assertEqual([c for c in self.fakes.lambda_calls() if c["path"] == "/instance-operations/terminate"], [])
+
+
+class CheckTest(ManagerTestBase):
+    def test_batch_purpose_runs_quick_probe(self):
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "ready", purpose="batch")
+        self.assertIsNone(self.ctx.app.latest_probe(ep["id"]))
+        self.assertIsNone(sv["probe_id"])
+        detail = sv["steps"][6]["detail"]
+        self.assertTrue(detail["quick"]["ok"])
+        self.assertEqual(detail["regressions"], [])
+        self.assertEqual([c["n"] for c in detail["quick"]["checks"]], [1, 2, 3])
+        self.assertIn(("ready", ep["id"]), self.events)
+        self.assertTrue(self.mgr.abort(sv["id"]))
+
+        full = self.ctx.app.add_probe(ep["id"], "probe-1")
+        self.ctx.app.update_probe(full["id"], status="done", result=FULL_PASS)
+        self.fakes.set_vllm(behaves_as="fake-reject")  # check 1 now fails, where the last full probe passed it
+        sv = self.launch_to(ep, "failed", purpose="batch")
+        self.assertEqual(sv["reason"], "probe_failed")
+        self.assertEqual(sv["steps"][6]["status"], "fail")
+        self.assertEqual(sv["steps"][6]["detail"]["regressions"], [1])
+        self.assertEqual(self.ctx.app.latest_probe(ep["id"])["id"], full["id"])  # no probe row of its own
+        self.assertIsNone(self.mgr.current(ep["id"]))
+        self.assertIn(("failed", ep["id"], "probe_failed"), self.events)
+
+    def test_probe_of_a_lambda_endpoint_needs_a_ready_serving(self):
+        ep = self.fakes.endpoint()
+        probe = self.ctx.probes.start(ep["id"])
+        got = self.probe_done(probe["id"])
+        self.assertEqual((got["status"], got["result"]), ("error", {"error": "lambda_not_ready"}))
+
+    def test_download_progress_shows_in_the_view(self):
+        self.fakes.set_step("download", seconds=1.0)
+        self.fakes.set_step("progress", out="bytes=1234\n")
+        ep = self.fakes.endpoint()
+        self.mgr.progress_every = 0.1
+        view = self.mgr.launch(ep["id"], **A6000)
+        total = self.ctx.app.lambda_endpoint(ep["id"])["download_bytes"]
+        got = self.fakes.wait(lambda: (lambda v: v["download"] if v["download"] and v["download"]["bytes"] else None)(
+            self.mgr.view(self.serving(view["id"]))))
+        self.assertEqual(got, {"bytes": 1234, "total": total})
+        self.until(view["id"], "ready")
+
+
+class CostTest(unittest.TestCase):
+    def test_cost(self):
+        t0 = "2026-12-18T01:00:00.000000Z"
+        self.assertEqual(cost_cents(109, t0, "2026-12-18T01:02:05.000000Z"), 109 * 3 / 60)
+        self.assertEqual(cost_cents(109, t0, "2026-12-18T01:30:00.000000Z"), 54.5)
+        self.assertEqual(cost_cents(129, t0, "2026-12-18T01:30:00Z"), 64.5)
+        self.assertEqual(cost_cents(109, None, t0), 0.0)
+        self.assertEqual(cost_cents(109, t0, "2026-12-18T00:59:00.000000Z"), 0.0)
+        self.assertEqual(cost_cents(109, t0, t0), 0.0)
+        self.assertEqual(cost_cents(109, "2026-12-18T10:00:00+09:00", "2026-12-18T01:00:30Z"), 109 / 60)
+
+    def test_constants(self):
+        self.assertEqual(STEP_NAMES, ("launch", "boot", "ssh", "prepare", "download", "vllm", "check"))
+        self.assertEqual((lambda_manager.VLLM_VERSION, lambda_manager.IMAGE_FAMILY), ("0.35.0", "lambda-stack-24-04"))
+        self.assertEqual(IMAGE, "vllm/vllm-openai@" + DIGEST)
+        self.assertEqual((lambda_manager.BOOT_POLL, lambda_manager.BOOT_LIMIT, lambda_manager.SSH_WAIT,
+                          lambda_manager.HEALTH_LIMIT, lambda_manager.DRIVER_COMPAT, lambda_manager.DRIVER_MIN),
+                         (10.0, 900.0, 180.0, 1200.0, 580, 535))
+
+
+if __name__ == "__main__":
+    unittest.main()

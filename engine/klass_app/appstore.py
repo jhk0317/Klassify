@@ -349,9 +349,14 @@ class AppStore:
     def probe(self, probe_id):
         return self._probe(self._one("SELECT * FROM probes WHERE id=?", (probe_id,)))
 
-    def latest_probe(self, endpoint_id):
-        return self._probe(self._one("SELECT * FROM probes WHERE endpoint_id=? ORDER BY started_at DESC, rowid DESC LIMIT 1",
-                                     (endpoint_id,)))
+    def latest_probe(self, endpoint_id, status=None):
+        """The endpoint's newest probe, or its newest with that status."""
+        where, args = "endpoint_id=?", [endpoint_id]
+        if status is not None:
+            where += " AND status=?"
+            args.append(status)
+        return self._probe(self._one("SELECT * FROM probes WHERE %s ORDER BY started_at DESC, rowid DESC LIMIT 1" % where,
+                                     args))
 
     def mark_interrupted(self):
         return self._write("UPDATE probes SET status='interrupted', finished_at=? WHERE status='running'", (_now(),))

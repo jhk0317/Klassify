@@ -26,6 +26,7 @@ SSH_KEYGEN = "/usr/bin/ssh-keygen"
 REMOTE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lambda_remote.sh")
 REMOTE_PATH = "/home/ubuntu/klassify/remote.sh"
 HOST_KEY_FAILED = "Host key verification failed"
+SSH_DID_NOT_START = 127  # RemoteResult.code when the ssh binary could not be run (the shell's "not found")
 VLLM_PORT = 8000
 TUNNEL_START_SECONDS = 10.0
 _FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -156,7 +157,8 @@ def redact(text: str, values: List[str]) -> str:
 
 @dataclass
 class RemoteResult:
-    """code is ssh's exit status, or "host_key_mismatch" / "timeout". fields: the key=value lines of out."""
+    """code is ssh's exit status (SSH_DID_NOT_START when ssh could not run), or "host_key_mismatch" / "timeout".
+    fields: the key=value lines of out."""
     code: Union[int, str]
     out: str
     err: str
@@ -223,11 +225,15 @@ class Remote:
                 "LANG": os.environ.get("LANG", "C")}
 
     def _redact(self, text: str) -> str:
-        return redact(text, self.hide())
+        """Every secret hide() names, and the instance's IP (ssh names the host in its errors)."""
+        return redact(text, list(self.hide()) + [self.ip])
 
     def _exec(self, command: str, stdin: bytes, timeout: float) -> RemoteResult:
-        proc = subprocess.Popen(self.base_args() + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=self._env())
+        try:
+            proc = subprocess.Popen(self.base_args() + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=self._env())
+        except OSError as e:  # no ssh binary (or not executable): a failed call like any other, not an exception
+            return RemoteResult(SSH_DID_NOT_START, "", "ssh could not start: %s" % type(e).__name__)
         try:
             out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -263,7 +269,8 @@ class Remote:
         return "ssh_failed", res.err.strip()[:300]
 
     def run(self, step: str, args=(), stdin_lines=(), timeout: float = 600) -> RemoteResult:
-        command = "sudo -n bash " + REMOTE_PATH + " " + " ".join(shlex.quote(a) for a in (step, *args))
+        """One helper step; args may be numbers (max_len, tp), each is quoted as its str()."""
+        command = "sudo -n bash " + REMOTE_PATH + " " + " ".join(shlex.quote(str(a)) for a in (step, *args))
         stdin = ("\n".join(stdin_lines) + "\n").encode("utf-8")
         return self._exec(command, stdin, timeout)
 
@@ -274,8 +281,12 @@ class Remote:
         args = base[:-1] + ["-o", "ExitOnForwardFailure=yes", "-L",
                             "127.0.0.1:%d:127.0.0.1:%d" % (local_port, VLLM_PORT), base[-1], "cat > /dev/null"]
         errfile = tempfile.TemporaryFile()
-        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errfile,
-                                env=self._env())
+        try:
+            proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errfile,
+                                    env=self._env())
+        except OSError as e:
+            errfile.close()
+            raise SshError("ssh_failed", "ssh could not start: %s" % type(e).__name__)
         tun = Tunnel(local_port, proc, errfile)
         deadline = time.time() + TUNNEL_START_SECONDS
         while time.time() < deadline:

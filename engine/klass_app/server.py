@@ -46,6 +46,7 @@ class Context:
         self.sandbox = None  # SandboxManager: Docker, the images, the executor process
         self.agentdojo_env = None  # AgentDojoEnv: the one of this data folder, shared by the routes and the scheduler
         self.agentdojo = None  # AgentDojoScheduler: AgentDojo's runner processes
+        self.lambda_mgr = None  # LambdaManager: Lambda servings; the probe resolves a lambda:// endpoint through it
 
     def close(self):
         if self.sandbox is not None:  # first: the executor and any prepare stop before the workers and stores
