@@ -1,9 +1,9 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 
 from klass_app.appstore import AppStore, InUse, SERVING_LIVE, SERVING_STATUSES, SCHEMA, LAMBDA_SCHEME, config_key, experiment_step
-import sqlite3
 
 
 def _store():
@@ -113,10 +113,6 @@ class AppStoreTest(unittest.TestCase):
         self.assertEqual(listed[0]["name"], "pruned-30 대 원본 🙂")
         self.assertEqual((listed[0]["model_count"], listed[0]["step"]), (0, 1))
         self.assertEqual((exp["set_id"], exp["set_version"]), ("klass-injection", "4.3.1"))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 LAMBDA_CONFIG = {
@@ -248,3 +244,7 @@ class LambdaStoreTest(unittest.TestCase):
             for col in (r[1] for r in db.execute("PRAGMA table_info(%s)" % table)):
                 if "key" in col:
                     self.assertIn(col, ("config_key", "host_key"))
+
+
+if __name__ == "__main__":
+    unittest.main()

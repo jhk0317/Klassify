@@ -64,10 +64,6 @@ class ModelsRouteTest(unittest.TestCase):
         self.assertIn("fake-brace", [m["id"] for m in body["models"]])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LambdaUnresolvedTest(unittest.TestCase):
     def test_unresolved_lambda_url_fails_loudly(self):
         ep = {"id": "ep_1", "call_method": "openai_compatible", "base_url": "lambda://0123456789ab", "model": "m"}
@@ -79,3 +75,7 @@ class LambdaUnresolvedTest(unittest.TestCase):
         with self.assertRaises(endpoints.EndpointError) as cm:
             endpoints.list_models("openai_compatible", "lambda://0123456789ab", "k", None)
         self.assertEqual(str(cm.exception), "lambda_unresolved")
+
+
+if __name__ == "__main__":
+    unittest.main()
