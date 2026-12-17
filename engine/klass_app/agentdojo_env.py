@@ -22,6 +22,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -202,14 +203,29 @@ def _remove(path: str):
 
 
 def _tree_size(path: str) -> int:
-    """The sum of os.lstat sizes under path, links not followed."""
+    """Disk usage of path and everything under it, as du counts it and as the lock's installed-bytes was measured:
+    st_blocks * 512 from os.lstat (st_size where the platform has no st_blocks), links not followed, and a file with
+    more than one hard link counted once."""
     total = 0
+    seen = set()
+
+    def add(p):
+        nonlocal total
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return
+        if st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode):
+            if (st.st_dev, st.st_ino) in seen:
+                return
+            seen.add((st.st_dev, st.st_ino))
+        blocks = getattr(st, "st_blocks", None)
+        total += blocks * 512 if blocks is not None else st.st_size
+
+    add(path)
     for root, dirs, files in os.walk(path):
         for name in dirs + files:
-            try:
-                total += os.lstat(os.path.join(root, name)).st_size
-            except OSError:
-                pass
+            add(os.path.join(root, name))
     return total
 
 

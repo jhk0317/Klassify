@@ -6,10 +6,12 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -417,6 +419,45 @@ class HelpersTest(Base):
         with open(lock, "w", encoding="utf-8") as f:
             f.write("# installed-bytes: unknown\nagentdojo==0.1.35 \\\n    --hash=sha256:00\n")
         self.assertEqual((ae.lock_info(lock)["installed_bytes"], ae.lock_info(lock)["requirements"]), (None, 1))
+
+    def test_size_is_disk_usage_like_du(self):
+        """Ruling R5: the size is disk blocks, the measure of du and of the lock's installed-bytes."""
+        tree = os.path.join(self.tmp, "tree")
+        sub = os.path.join(tree, "sub")
+        os.makedirs(sub)
+        small, sparse, big = (os.path.join(sub, "one-byte"), os.path.join(tree, "sparse"), os.path.join(tree, "big"))
+        with open(small, "wb") as f:
+            f.write(b"x")
+        with open(sparse, "wb") as f:
+            f.truncate(64 * 1024 * 1024)  # 64 MB long, no data written: almost no blocks
+        with open(big, "wb") as f:
+            f.write(b"y" * 1000000)
+        os.link(big, os.path.join(tree, "big-hardlink"))  # the same inode: counted once
+        os.symlink(big, os.path.join(tree, "big-symlink"))  # the link itself, never its target
+        on_disk = [tree, sub, small, sparse, big, os.path.join(tree, "big-symlink")]
+        size = ae._tree_size(tree)
+        self.assertEqual(size, sum(os.lstat(p).st_blocks * 512 for p in on_disk))
+        self.assertLess(size, 64 * 1024 * 1024)  # not the sparse file's st_size
+        self.assertLess(size, 2 * 1000000)  # the hard-linked megabyte once
+        du = subprocess.run(["du", "-sk", tree], capture_output=True, text=True, check=True)
+        self.assertEqual(-(-size // 1024), int(du.stdout.split()[0]))
+
+    def test_size_falls_back_to_bytes_without_st_blocks(self):
+        tree = os.path.join(self.tmp, "tree")
+        os.makedirs(tree)
+        for name, data in (("a", b"abc"), ("b", b"x" * 10)):
+            with open(os.path.join(tree, name), "wb") as f:
+                f.write(data)
+        real_lstat = os.lstat
+
+        def without_blocks(path):
+            st = real_lstat(path)
+            return types.SimpleNamespace(st_size=st.st_size, st_mode=st.st_mode, st_nlink=st.st_nlink,
+                                         st_dev=st.st_dev, st_ino=st.st_ino)
+
+        with mock.patch.object(ae.os, "lstat", without_blocks):
+            size = ae._tree_size(tree)
+        self.assertEqual(size, real_lstat(tree).st_size + 3 + 10)
 
     def test_planned_and_constants(self):
         self.assertEqual({s: ae.planned(s) for s in ae.SUITES},
