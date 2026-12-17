@@ -76,6 +76,14 @@ class FitTest(unittest.TestCase):
         self.assertEqual(default_choice(QWEN7, types, context=32768), ("gpu_1x_a100", "us-west-2"))
         self.assertIsNone(default_choice(QWEN7, [], context=32768))
 
+    def test_unknown_shape_never_fits(self):
+        m = dict(QWEN15, kv_bytes_per_token=None)
+        r = fit(m, _gpu("gpu_1x_a100"), context=32768)
+        self.assertEqual((r["verdict"], r["why"]), ("no", "unknown_shape"))
+        self.assertIsNone(default_choice(m, _types(), context=32768))
+        m = dict(QWEN15, attention_heads=None)
+        self.assertEqual(fit(m, _gpu("gpu_1x_a100"), context=32768)["why"], "unknown_shape")
+
     def test_prep_estimate(self):
         self.assertEqual(prep_seconds(3_087_467_144), 675)
 
@@ -171,6 +179,15 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(r["blocks"], ["no_config"])
         for k in ("max_context", "layers", "kv_heads", "head_dim", "attention_heads", "kv_bytes_per_token"):
             self.assertIsNone(r[k])
+
+    def test_unknown_shape_block_and_kv_heads_fallback(self):
+        r = check("test/no-layers", None, min_context=1000)
+        self.assertIn("unknown_shape", r["blocks"])
+        self.assertIsNone(r["layers"])
+        self.assertEqual(r["attention_heads"], 8)
+        r = check("test/no-kv-heads", None, min_context=1000)
+        self.assertNotIn("unknown_shape", r["blocks"])
+        self.assertEqual(r["kv_heads"], 8)
 
     def test_config_5xx_stays_unreachable(self):
         with self.assertRaises(CheckError) as cm:

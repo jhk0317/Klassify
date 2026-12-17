@@ -230,6 +230,8 @@ def check(repo: str, token: Optional[str], *, min_context: int) -> dict:
         blocks.append("remote_code")
     if max_context is not None and max_context < min_context:
         blocks.append("context_too_short")
+    if None in (layers, heads, kv_heads, head_dim):
+        blocks.append("unknown_shape")
     warnings = []
     if not tools:
         warnings.append("template_no_tools")
@@ -282,6 +284,9 @@ def fit(model: dict, gpu: dict, *, context: int) -> dict:
     need = w + _kv(model, CONCURRENT * min(context, FIT_CONTEXT_CAP)) + _overhead(w)
     tight = w + _kv(model, context) + _overhead(w)
     out = {"verdict": "no", "why": None, "need_bytes": need, "have_bytes": have}
+    if model.get("kv_bytes_per_token") is None or model.get("attention_heads") is None:
+        out["why"] = "unknown_shape"
+        return out
     if not gpu.get("bf16", True):
         out["why"] = "no_bf16"
         return out

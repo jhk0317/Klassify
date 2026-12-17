@@ -20,13 +20,15 @@ _PLAIN = "{% for m in messages %}{{ m.content }}{% endfor %}"
 
 def _repo(sha, layers, kv_heads, head_dim, heads, weights, *, model_type="qwen2", template=_TOOL_QWEN, context=32768,
           files=None, params=None, extra_config=None, gated=False, token=None, jinja=False, generation=None,
-          license="apache-2.0", hidden=None, no_config=False, config_status=None):
+          license="apache-2.0", hidden=None, no_config=False, config_status=None, drop=()):
     config = {"architectures": ["Fake"], "model_type": model_type, "max_position_embeddings": context,
               "num_hidden_layers": layers, "num_key_value_heads": kv_heads, "num_attention_heads": heads,
               "head_dim": head_dim, "hidden_size": hidden or heads * head_dim}
     if context is None:
         del config["max_position_embeddings"]
     config.update(extra_config or {})
+    for k in drop:
+        config.pop(k, None)
     if files is None:
         files = {"model.safetensors": weights, "config.json": 700, "tokenizer_config.json": 9000}
         if generation is not None:
@@ -72,6 +74,10 @@ FIXTURES = {
                                no_config=True),
     "test/config-500": _repo("8888888888888888888888888888888888888888", 12, 2, 64, 8, 400000000,
                              config_status=500),
+    "test/no-layers": _repo("9999999999999999999999999999999999999999", 12, 2, 64, 8, 400000000,
+                            drop=("num_hidden_layers",)),
+    "test/no-kv-heads": _repo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 12, 2, 64, 8, 400000000,
+                              drop=("num_key_value_heads",)),
     "test/mixed-files": _repo("6666666666666666666666666666666666666666", 12, 2, 64, 8, 400000000,
                               files={"model.safetensors": 400000000, "pytorch_model.bin": 800000000,
                                      "original/consolidated.pth": 800000000, "config.json": 700}),
