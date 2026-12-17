@@ -2,11 +2,13 @@
 // Without --sign the app is signed ad hoc (identity "-"), with the hardened runtime kept and one extra
 // entitlement (disable-library-validation) that ad hoc signing forces, because library validation would reject
 // the bundled Python's dylibs signed by "another team". With --sign the Developer ID certificate and
-// notarization credentials come from the environment; the release entitlements carry no such key.
+// notarization credentials come from the environment; the release entitlements carry that key on nested binaries
+// only (the bundled Python loads the AgentDojo environment's wheels), never on the main app binary.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { adhocEntitlements } from "./entitlements.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SIGN_ENV = ["CSC_LINK", "CSC_KEY_PASSWORD", "APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER"];
@@ -75,19 +77,16 @@ if (sign) {
 } else {
   env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
   for (const k of SIGN_ENV) delete env[k];
-  // ad hoc variant of the release entitlements: the same keys plus disable-library-validation
+  // ad hoc variant of the release entitlements: the same keys, with disable-library-validation where missing
   const stage = join(ROOT, ".stage");
   mkdirSync(stage, { recursive: true });
-  const extra = [
-    "  <!-- Ad hoc builds only: library validation would reject the bundled Python's dylibs, which an ad hoc signature cannot vouch for. Release builds do not carry this key. -->",
-    "  <key>com.apple.security.cs.disable-library-validation</key>",
-    "  <true/>",
-    "</dict>",
-  ].join("\n");
   for (const [src, dst] of [["entitlements.mac.plist", "entitlements.adhoc.plist"], ["entitlements.mac.inherit.plist", "entitlements.adhoc.inherit.plist"]]) {
     const text = readFileSync(join(ROOT, "build", src), "utf8");
-    if (!text.includes("</dict>")) fail(`${src} has no closing dict`);
-    writeFileSync(join(stage, dst), text.replace("</dict>", extra));
+    try {
+      writeFileSync(join(stage, dst), adhocEntitlements(text));
+    } catch (e) {
+      fail(`${src}: ${e.message}`);
+    }
   }
   builderArgs.push("-c.mac.identity=-", "-c.mac.entitlements=.stage/entitlements.adhoc.plist", "-c.mac.entitlementsInherit=.stage/entitlements.adhoc.inherit.plist");
 }

@@ -5,5 +5,8 @@
   <!-- V8 compiles JavaScript to machine code at run time: the hardened runtime blocks that without this (Electron docs). -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
+  <!-- The bundled Python loads the AgentDojo environment's PyPI wheels (pydantic_core, jiter, cryptography), which no Team ID signs; library validation would refuse them. This file covers every nested binary, so the Electron helpers lose library validation too; the main app binary (entitlements.mac.plist) keeps it. -->
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
 </dict>
 </plist>
