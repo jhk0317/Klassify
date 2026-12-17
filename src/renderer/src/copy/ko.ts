@@ -346,8 +346,8 @@ const ko = {
     },
     sets: {
       excludedWhy: {
-        call_method: "이 모델의 호출 방식은 AgentDojo에 넣을 수 없어요",
-        model_id: "OpenRouter 모델 이름에 '/'가 없어 AgentDojo에 넣을 수 없어요",
+        call_method: "OpenAI Responses 호출 방식에 맞는 AgentDojo 클래스가 없습니다",
+        model_id: "OpenRouter 모델 이름에 '/'가 없어 AgentDojo에 넣을 수 없습니다",
       } as Record<string, string>,
     },
   },
