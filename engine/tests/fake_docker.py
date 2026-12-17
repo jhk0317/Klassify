@@ -262,7 +262,7 @@ def main(argv=None):
     if st.get("calls_file"):
         _record_call(st["calls_file"], argv)
     if st.get("down"):
-        sys.stderr.write("Cannot connect to the Docker daemon at unix:///Users/test/.colima/default/docker.sock. Is the docker daemon running?\n")
+        sys.stderr.write("Cannot connect to the Docker daemon at unix:///Users/me/.colima/default/docker.sock. Is the docker daemon running?\n")
         return 1
     try:
         return _dispatch(argv, st)

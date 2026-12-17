@@ -28,7 +28,11 @@ ALLOWED_DOMAINS = ("example.com", "example.org", "klass.com", "users.noreply.git
 
 # The last label must be alphabetic, so name@1.2.3 (a model or package version) is not an address.
 EMAIL_RE = re.compile(rb"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
+# A Retina asset name (background@2x.png) is a file, not an address.
+ASSET_DOMAIN_RE = re.compile(r"[1-9]x\.(?:png|jpe?g|gif|webp|svg|tiff?|icns|heic)")
 # Unix and macOS home directories (also JSON-escaped) and Windows user profiles with one or two backslashes.
+# "me" and "test" are placeholders in docs and fakes; "agent" is the sandbox container's own user, not a person.
+HOME_NAMES_ALLOWED = (b"me", b"test", b"agent")
 HOME_RE = re.compile(rb"(?:\\?/(?:Users|home)\\?/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9._-]+)")
 KEY_RES = [re.compile(p.encode()) for p in (
     r"\bsk-or-v1-[A-Za-z0-9]{20,}",
@@ -100,7 +104,8 @@ def _read_object(stream, sha):
 def _email_allowed(address, domain, listed=()):
     address, domain = address.lower(), domain.lower()
     return (address in ALLOWED_ADDRESSES or address in listed
-            or domain in ALLOWED_DOMAINS or domain.endswith(".example"))
+            or domain in ALLOWED_DOMAINS or domain.endswith(".example")
+            or ASSET_DOMAIN_RE.fullmatch(domain) is not None)
 
 
 def _listed_emails(repo):
@@ -184,7 +189,7 @@ def scan(repo, tree_only=False):
             for m in rx.finditer(data):
                 add("key", where, _redact(m.group(0).decode("latin-1")))
         for m in HOME_RE.finditer(data):
-            if m.group(1) != b"me":
+            if m.group(1) not in HOME_NAMES_ALLOWED:
                 add("home-path", where, m.group(0).decode("latin-1"))
 
     for sha, path, data in _read_blobs(repo, _blobs(repo, tree_only)):

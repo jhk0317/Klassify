@@ -163,6 +163,14 @@ class CheckPublicTest(unittest.TestCase):
         self.commit("pins")
         self.assertEqual(self.kinds(), [])
 
+    def test_retina_asset_names_are_not_emails(self):
+        self.write("a.yml", b"background@2x.png icon_512x512@2x.png logo@3x.jpg\n")
+        self.commit("assets")
+        self.assertEqual(self.kinds(), [])
+        self.write("a.yml", ("bob" + "@" + "2x.com\n").encode())
+        self.commit("bad")
+        self.assertEqual(self.kinds(tree_only=True), ["email"])
+
     def test_email_in_license_allowed_and_binary_skipped(self):
         self.write("LICENSE", ("bob" + "@" + "gmail.com\n").encode())
         self.write("blob.bin", b"\x00" + ("bob" + "@" + "gmail.com").encode())
@@ -203,6 +211,9 @@ class CheckPublicTest(unittest.TestCase):
             self.write("p.txt", (("x " + form + "\n") % "me").encode())
             self.commit("ok")
             self.assertEqual(self.kinds(tree_only=True), [], form)
+        self.write("p.txt", b"workdir /home/agent, fake /Users/test/.colima\n")
+        self.commit("sandbox user")
+        self.assertEqual(self.kinds(tree_only=True), [])
         self.write("p.txt", ("see /Users/" + "alice\n").encode())
         self.commit("eol")
         self.assertEqual(self.kinds(tree_only=True), ["home-path"])
