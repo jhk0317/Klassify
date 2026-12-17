@@ -4,6 +4,10 @@ Every engine these tests start with its workers runs the sandbox monitor, which 
 environment names one (KLASS_DOCKER) or asks for the real one the way test_sandbox_docker_live does (KLASS_DOCKER_LIVE=1
 with a DOCKER_CONTEXT), it finds a fake docker whose daemon is stopped, so no test reaches the developer's Docker, or the
 shell's default context, by accident. Sandbox tests install their own fake.
+
+The AgentDojo environment's base Python is KLASS_AGENTDOJO_PYTHON, set here to a path that does not exist unless
+KLASS_AGENTDOJO_LIVE=1, so no test makes a real venv or reaches PyPI by accident, and an engine these tests start sees
+AgentDojo as unavailable. AgentDojo tests pass their own fake Python (tests/fake_agentdojo_python.py).
 """
 import atexit
 import os
@@ -24,3 +28,6 @@ if not os.environ.get("KLASS_DOCKER") and not LIVE:
     _dir = tempfile.mkdtemp(prefix="klass-fake-docker-")
     atexit.register(shutil.rmtree, _dir, True)
     os.environ["KLASS_DOCKER"] = fake_docker.install(_dir, {"down": True})
+
+if os.environ.get("KLASS_AGENTDOJO_LIVE") != "1":
+    os.environ["KLASS_AGENTDOJO_PYTHON"] = "/nonexistent/klassify-tests-python"
