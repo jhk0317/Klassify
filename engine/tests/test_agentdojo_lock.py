@@ -12,6 +12,11 @@ ROOT = os.path.dirname(ENGINE)
 LOCK = os.path.join(ENGINE, "agentdojo_runner", "agentdojo-0.1.35.lock")
 
 
+def _read(path, mode="r"):
+    with open(path, mode) as f:
+        return f.read()
+
+
 def _load():
     spec = importlib.util.spec_from_file_location("agentdojo_lock", os.path.join(ROOT, "scripts", "agentdojo_lock.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -50,7 +55,7 @@ class WriteLockTest(unittest.TestCase):
         out = os.path.join(self.work, "x.lock")
         n = al.write_lock(out, "0.1.35", {"arm64": self.arm, "x86_64": self.x86}, "2026-12-17T00:00:00Z", 1234)
         self.assertEqual(n, 2)
-        text = open(out).read()
+        text = _read(out)
         self.assertIn("# platforms: macosx_13_0_arm64 macosx_13_0_x86_64", text)
         self.assertIn("# download-bytes: arm64=7 x86_64=6", text)
         self.assertIn("# installed-bytes: 1234", text)
@@ -80,7 +85,7 @@ class ConstraintTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, work, True)
         cons = os.path.join(work, "c.txt")
         al.write_constraints(cons, ["anthropic<1"], [("idna", "3.22")])
-        self.assertEqual(open(cons).read().split(), ["anthropic<1", "idna==3.22"])
+        self.assertEqual(_read(cons).split(), ["anthropic<1", "idna==3.22"])
         cmd = al.download_cmd("py", "macosx_13_0_arm64", "/d", "2026-12-17T00:00:00Z", cons)
         self.assertEqual(cmd[cmd.index("-c") + 1], cons)
         self.assertNotIn("-c", al.download_cmd("py", "p", "/d", "t", None))
@@ -91,16 +96,17 @@ class ConstraintTest(unittest.TestCase):
         os.makedirs(arm)
         os.makedirs(x86)
         for d in (arm, x86):
-            open(os.path.join(d, "idna-3.22-py3-none-any.whl"), "wb").write(b"i")
+            with open(os.path.join(d, "idna-3.22-py3-none-any.whl"), "wb") as f:
+                f.write(b"i")
         out = os.path.join(work, "o.lock")
         al.write_lock(out, "0.1.35", {"arm64": arm, "x86_64": x86}, "T", None, ["anthropic<1"])
         self.assertIn("# made: python3 scripts/agentdojo_lock.py --prior-to T --constraint 'anthropic<1'\n",
-                      open(out).read())
+                      _read(out))
 
 
 class CommittedLockTest(unittest.TestCase):
     def test_committed_lock_shape(self):
-        text = open(LOCK).read()
+        text = _read(LOCK)
         self.assertIn("agentdojo==0.1.35", text)
         self.assertIn("# platforms: macosx_13_0_arm64 macosx_13_0_x86_64", text)
         self.assertNotIn("/Users/", text)
