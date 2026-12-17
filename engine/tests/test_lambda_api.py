@@ -139,6 +139,27 @@ class LambdaApiTest(unittest.TestCase):
         methods = [c["method"] for c in self._calls() if c["path"].startswith("/ssh-keys") and c["method"] != "GET"]
         self.assertEqual(methods, ["POST", "DELETE", "POST"])
 
+    def test_a_fresh_state_does_not_leak_into_the_defaults(self):
+        import copy
+        before = copy.deepcopy(fake_lambda_api.DEFAULT_STATE)
+        servers = []
+        for n in (1, 2):
+            path = os.path.join(self.dir, "fresh%d.json" % n)
+            server, base = fake_lambda_api.serve(path)
+            servers.append(server)
+            c = self._client(base=base)
+            if n == 1:
+                self._launch(c)
+                c.ensure_ssh_key("klassify", "ssh-ed25519 AAAA one")
+                self.assertEqual(len(c.instances()), 1)
+            else:
+                self.assertEqual(c.instances(), [])
+                self.assertEqual(fake_lambda_api.edit(path, lambda s: s["ssh_keys"]), [])
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(fake_lambda_api.DEFAULT_STATE, before)
+
     def test_guard_points_at_a_dead_port(self):
         self.assertTrue(lambda_api.base_url().startswith("http://127.0.0.1:9"))
         self.assertTrue(os.environ["KLASS_HF_BASE_URL"].startswith("http://127.0.0.1:9"))

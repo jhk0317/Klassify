@@ -7,6 +7,7 @@ calls_file (one JSON line {"method", "path", "auth", "body"} per request).
 from __future__ import annotations
 
 import argparse
+import copy
 import fcntl
 import json
 import threading
@@ -47,7 +48,7 @@ def _read(state_path):
             state = json.load(f)
     except (OSError, ValueError):
         state = {}
-    merged = dict(DEFAULT_STATE)
+    merged = copy.deepcopy(DEFAULT_STATE)
     merged.update(state)
     return merged
 
