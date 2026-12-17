@@ -1,6 +1,6 @@
 import { _electron as electron, type ElectronApplication, type Page } from "@playwright/test";
-import { spawn, type ChildProcess } from "child_process";
-import { chmodSync, mkdtempSync, writeFileSync } from "fs";
+import { execFileSync, spawn, type ChildProcess } from "child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -47,22 +47,71 @@ function installFakeDocker(dir: string, kind: FakeDocker): { docker: string; sta
   return { docker, state };
 }
 
+export type FakeAgentDojo = "ok" | "network";
+
+const PIP_NO_NETWORK = "WARNING: Retrying (Retry(total=4, connect=None, read=None, redirect=None, status=None)) after " +
+  "connection broken by 'NewConnectionError('<pip._vendor.urllib3.connection.HTTPSConnection object at 0x104>: " +
+  "Failed to establish a new connection: [Errno 8] nodename nor servname provided, or not known')': /simple/agentdojo/\n" +
+  "ERROR: Could not find a version that satisfies the requirement agentdojo==0.1.35 (from versions: none)\n";
+
+/** The fake AgentDojo Python's state (engine/tests/fake_agentdojo_python.py; the rest are its defaults). "ok" installs
+ *  and runs every pair in 0.01 s; "network": pip prints a network failure and exits 1. */
+const AGENTDOJO_STATES: Record<FakeAgentDojo, object> = {
+  ok: { task_seconds: 0.01 },
+  network: { task_seconds: 0.01, pip_log: PIP_NO_NETWORK, pip_exit: 1 },
+};
+
+const FAKE_AGENTDOJO = join(ROOT, "engine", "tests", "fake_agentdojo_python.py");
+const INSTALL_FAKE_AGENTDOJO = [
+  "import importlib.util, json, sys",
+  "spec = importlib.util.spec_from_file_location('fake_agentdojo_python', sys.argv[1])",
+  "fake = importlib.util.module_from_spec(spec)",
+  "spec.loader.exec_module(fake)",
+  "print(fake.install(sys.argv[2], json.loads(sys.argv[3])))",
+].join("\n");
+
+/** Writes the fake AgentDojo Python into dir with the fake's own install() (its state.json and an executable python3,
+ *  whose `-m venv` makes the environment's Python the fake too) and returns both paths. No venv, pip or PyPI is
+ *  reached. */
+function installFakeAgentDojo(dir: string, kind: FakeAgentDojo): { python: string; state: string } {
+  mkdirSync(dir);
+  const python = execFileSync("python3", ["-I", "-c", INSTALL_FAKE_AGENTDOJO, FAKE_AGENTDOJO, dir, JSON.stringify(AGENTDOJO_STATES[kind])],
+    { encoding: "utf8" }).trim();
+  return { python, state: join(dir, "state.json") };
+}
+
+/** Changes the fake AgentDojo Python's state for its next calls. The file is replaced by a rename, so a call that
+ *  reads it meanwhile sees the old state or the new one, never a half-written file. */
+export function editFakeAgentDojo(state: string, change: (st: Record<string, unknown>) => void) {
+  const st = JSON.parse(readFileSync(state, "utf8"));
+  change(st);
+  const tmp = `${state}.e2e.tmp`;
+  writeFileSync(tmp, JSON.stringify(st));
+  renameSync(tmp, state);
+}
+
 /** Starts the app with a temp data dir. `openrouterBase` points the model and judge calls at the fake server. The
  *  engine always gets a fake docker (default: its daemon is stopped), so no test reaches a real Docker daemon whatever
- *  the shell's Docker context; DOCKER_HOST points at no socket in case the fake were ever skipped. */
-export async function launch(opts: { openrouterBase?: boolean; docker?: FakeDocker } = {}): Promise<{ app: ElectronApplication; page: Page }> {
+ *  the shell's Docker context; DOCKER_HOST points at no socket in case the fake were ever skipped. It always gets the
+ *  fake AgentDojo Python as well (default "ok"), so no test makes a real venv or reaches PyPI; `agentdojoState` is
+ *  that fake's state file, for editFakeAgentDojo. */
+export async function launch(opts: { openrouterBase?: boolean; docker?: FakeDocker; agentdojo?: FakeAgentDojo } = {}): Promise<{
+  app: ElectronApplication; page: Page; agentdojoState: string;
+}> {
   const root = mkdtempSync(join(tmpdir(), "klass-e2e-"));
   const docker = installFakeDocker(root, opts.docker ?? "stopped");
+  const agentdojo = installFakeAgentDojo(join(root, "agentdojo-python"), opts.agentdojo ?? "ok");
   const env: Record<string, string | undefined> = {
     ...process.env, KLASS_DATA_DIR: join(root, "data"), KLASS_PYTHON: "python3",
     KLASS_DOCKER: docker.docker, FAKE_DOCKER_STATE: docker.state, DOCKER_HOST: "unix:///nonexistent/klassify-e2e.sock",
+    KLASS_AGENTDOJO_PYTHON: agentdojo.python,
   };
   delete env.ELECTRON_RENDERER_URL;
   delete env.DOCKER_CONTEXT;
   if (opts.openrouterBase) env.KLASS_OPENROUTER_BASE_URL = fakeUrl;
   const app = await electron.launch({ args: ["."], cwd: ROOT, env: env as Record<string, string> });
   const page = await app.firstWindow();
-  return { app, page };
+  return { app, page, agentdojoState: agentdojo.state };
 }
 
 export async function newExperimentWithModel(page: Page, model: string) {
