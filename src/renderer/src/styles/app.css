@@ -311,3 +311,6 @@ a.hd-item:not(.hd-cur):hover { color: var(--ink); }
 .rp-state li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 0; border-top: 1px solid var(--line); }
 .rp-state-name { font-weight: 600; min-width: 140px; }
 .rp-state .btn { padding: 8px 18px; }
+.sets-ad-toggle { display: inline-flex; align-items: center; gap: 10px; margin: 0; cursor: pointer; }
+.sets-ad-toggle input { width: 20px; height: 20px; margin: 0; accent-color: var(--ink); }
+.sets-ad-note { margin: 0; }

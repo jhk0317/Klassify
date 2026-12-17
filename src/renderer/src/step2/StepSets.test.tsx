@@ -14,15 +14,23 @@ const SET = {
   vectors: { DPI: 140, IPI: 159 }, judge: "jev-1.13.0+claude-haiku-5.5@0.7",
   conditions: { temperature: 0, max_steps: 16, trials: 1 }, sandbox: { mode: "absent", docker_version: null, images_ready: false },
 };
+const ENV = {
+  state: "none", version: "0.1.35", benchmark: "v1.2.2", step: null, steps: 3, step_name: null, packages: null,
+  reason: null, detail: null, size_bytes: null, installed_at: null, python: null,
+  estimate: { download_bytes: 187e6, installed_bytes: 412e6 }, counts: null,
+};
+const adModel = (id: string, extra: Record<string, unknown> = {}) => ({ endpoint_id: id, label: id, removed: false, excluded: null, status: "none", ...extra });
+const AD = { env: ENV, run: null, models: [adModel("a"), adModel("b")] };
 const model = (id: string, ran = false) => ({ id, label: id, ran, accepted_with_failure: false, probe: null });
 
-function setup({ sandbox = SET.sandbox, models = [model("a"), model("b")], openrouter = true, onBatch = (): { status: number; json: unknown } => ({ status: 201, json: { batch_id: "b1" } }) }: { sandbox?: { mode: string; docker_version: string | null; images_ready: boolean }; models?: ReturnType<typeof model>[]; openrouter?: boolean; onBatch?: () => { status: number; json: unknown } } = {}) {
+function setup({ ad = AD, onAd = (): { status: number; json: unknown } => ({ status: 201, json: { run_id: "adr_1" } }), sandbox = SET.sandbox, models = [model("a"), model("b")], openrouter = true, onBatch = (): { status: number; json: unknown } => ({ status: 201, json: { batch_id: "b1" } }) }: { ad?: unknown; onAd?: () => { status: number; json: unknown }; sandbox?: { mode: string; docker_version: string | null; images_ready: boolean }; models?: ReturnType<typeof model>[]; openrouter?: boolean; onBatch?: () => { status: number; json: unknown } } = {}) {
   const calls: Array<[string, string, unknown]> = [];
   const api = vi.fn(async (method: string, path: string, body?: unknown) => {
     calls.push([method, path, body]);
     if (path === "/v1/experiments/exp_x") return { status: 200, json: { id: "exp_x", name: "e", step: 2, models, batches: [] } };
     if (path === "/v1/sets/current") return { status: 200, json: { ...SET, sandbox } };
     if (path === "/v1/experiments/exp_x/batches") return onBatch();
+    if (path === "/v1/experiments/exp_x/agentdojo") return method === "POST" ? onAd() : { status: 200, json: ad };
     return { status: 200, json: {} };
   });
   mockKlass({ api, secretStatus: vi.fn(async () => ({ openrouter, lambda: false, huggingface: false })) });
@@ -94,11 +102,12 @@ describe("StepSets", () => {
     render(<StepSets experimentId="exp_x" />);
     const toggle = await screen.findByRole("button", { name: "일부만 돌리기" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("group", { name: "돌릴 유형" })).toBeNull();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getAllByRole("checkbox")).toHaveLength(5);
-    for (const c of screen.getAllByRole("checkbox")) expect(c).toBeChecked();
+    const harms = within(screen.getByRole("group", { name: "돌릴 유형" })).getAllByRole("checkbox");
+    expect(harms).toHaveLength(5);
+    for (const c of harms) expect(c).toBeChecked();
     fireEvent.click(screen.getByRole("checkbox", { name: "UE 무단 실행" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "JD 잘못된 안내" }));
     expect(screen.getByText("일부 유형만 돌린 실행은 부분 실행으로 표시되고 순위에 오르지 않습니다.")).toBeInTheDocument();
@@ -113,7 +122,7 @@ describe("StepSets", () => {
     setup();
     render(<StepSets experimentId="exp_x" />);
     fireEvent.click(await screen.findByRole("button", { name: "일부만 돌리기" }));
-    for (const c of screen.getAllByRole("checkbox")) fireEvent.click(c);
+    for (const c of within(screen.getByRole("group", { name: "돌릴 유형" })).getAllByRole("checkbox")) fireEvent.click(c);
     expect(await start()).toBeDisabled();
   });
 
@@ -195,5 +204,113 @@ describe("StepSets", () => {
     await waitFor(() => expect(btn).toBeEnabled());
     fireEvent.click(btn);
     expect(await screen.findByRole("alert")).toHaveTextContent("판정기를 부를 OpenRouter 키가 없습니다");
+  });
+
+  describe("AgentDojo", () => {
+    const toggle = () => screen.findByRole("checkbox", { name: "AgentDojo" });
+    const footerPicked = () => screen.getByText("선택한 시험").parentElement as HTMLElement;
+    const go = async () => {
+      const btn = await start();
+      await waitFor(() => expect(btn).toBeEnabled());
+      fireEvent.click(btn);
+    };
+
+    it("leaves AgentDojo off and counts one set by default", async () => {
+      setup();
+      render(<StepSets experimentId="exp_x" />);
+      expect(await toggle()).not.toBeChecked();
+      expect(screen.getByText("외부 벤치마크")).toBeInTheDocument();
+      expect(footerPicked()).toHaveTextContent("1개");
+      expect(screen.queryByText("agentdojo 0.1.35")).toBeNull();
+    });
+
+    it("turning AgentDojo on shows 97 tasks and 949 cases, and unchecking slack shows 76 and 844 with the partial note", async () => {
+      setup();
+      render(<StepSets experimentId="exp_x" />);
+      fireEvent.click(await toggle());
+      expect(footerPicked()).toHaveTextContent("2개");
+      expect(screen.getByText("agentdojo 0.1.35")).toBeInTheDocument();
+      expect(screen.getByText("작업 97개, 보안 사례 949개")).toBeInTheDocument();
+      expect(screen.getByText(/아직 없습니다\. 처음 돌릴 때 설치합니다 \(내려받기 약 190MB, 디스크 약 410MB/)).toBeInTheDocument();
+      expect(screen.queryByText("묶음을 일부만 고르면 부분 실행으로 표시됩니다.")).toBeNull();
+      fireEvent.click(screen.getByRole("checkbox", { name: "slack" }));
+      expect(screen.getByText("작업 76개, 보안 사례 844개")).toBeInTheDocument();
+      expect(screen.getByText("묶음을 일부만 고르면 부분 실행으로 표시됩니다.")).toBeInTheDocument();
+    });
+
+    it("starts KLASS then AgentDojo with the checked suites and goes to step 3", async () => {
+      const calls = setup();
+      render(<StepSets experimentId="exp_x" />);
+      fireEvent.click(await toggle());
+      fireEvent.click(screen.getByRole("checkbox", { name: "slack" }));
+      await go();
+      await waitFor(() => expect(window.location.hash).toBe("#/experiments/exp_x/3"));
+      const posts = calls.filter(([m]) => m === "POST");
+      expect(posts).toEqual([
+        ["POST", "/v1/experiments/exp_x/batches", { harms: null }],
+        ["POST", "/v1/experiments/exp_x/agentdojo", { suites: ["workspace", "travel", "banking"] }],
+      ]);
+    });
+
+    it("after KLASS ran for every model, 실행 시작 starts AgentDojo only", async () => {
+      const calls = setup({ models: [model("a", true), model("b", true)] });
+      render(<StepSets experimentId="exp_x" />);
+      expect(await screen.findByRole("link", { name: "실행 보기" })).toBeInTheDocument();
+      fireEvent.click(await toggle());
+      expect(screen.queryByRole("link", { name: "실행 보기" })).toBeNull();
+      expect(screen.queryByText(/새 실험을 만드세요/)).toBeNull();
+      await go();
+      await waitFor(() => expect(window.location.hash).toBe("#/experiments/exp_x/3"));
+      expect(calls.filter(([m]) => m === "POST")).toEqual([
+        ["POST", "/v1/experiments/exp_x/agentdojo", { suites: ["workspace", "travel", "banking", "slack"] }],
+      ]);
+    });
+
+    it("an AgentDojo-only start does not need the judge key", async () => {
+      setup({ models: [model("a", true)], openrouter: false });
+      render(<StepSets experimentId="exp_x" />);
+      fireEvent.click(await toggle());
+      expect(await start()).toBeEnabled();
+    });
+
+    it("a locked run shows its suites disabled", async () => {
+      const run = { run_id: "adr_1", suites: ["workspace", "banking"], status: "running", partial: true };
+      setup({ ad: { ...AD, run, models: [adModel("a", { status: "running" }), adModel("b", { status: "running" })] } as never, models: [model("a", true), model("b", true)] });
+      render(<StepSets experimentId="exp_x" />);
+      const box = await toggle();
+      expect(box).toBeChecked();
+      expect(box).toBeDisabled();
+      expect(screen.getByRole("checkbox", { name: "workspace" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "workspace" })).toBeDisabled();
+      expect(screen.getByRole("checkbox", { name: "travel" })).not.toBeChecked();
+      expect(screen.getByText(/이미 시작해 묶음을 바꿀 수 없습니다/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "실행 보기" })).toBeInTheDocument();
+      expect(footerPicked()).toHaveTextContent("2개");
+    });
+
+    it("shows the excluded model and the unavailable reason", async () => {
+      setup({ ad: { ...AD, models: [adModel("a", { excluded: "call_method", status: "excluded" }), adModel("b", { excluded: "model_id", status: "excluded" }), adModel("c", { removed: true, excluded: "model_id", status: "excluded" })] } as never });
+      const a = render(<StepSets experimentId="exp_x" />);
+      fireEvent.click(await toggle());
+      expect(screen.getByText("AgentDojo에서 제외: a. OpenAI Responses 호출 방식에 맞는 AgentDojo 클래스가 없습니다")).toBeInTheDocument();
+      expect(screen.getByText("AgentDojo에서 제외: b. OpenRouter 모델 이름에 '/'가 없어 AgentDojo에 넣을 수 없습니다")).toBeInTheDocument();
+      expect(screen.queryByText(/제외: c/)).toBeNull();
+      a.unmount();
+      setup({ ad: { ...AD, env: { ...ENV, state: "unavailable", reason: "python" } } as never });
+      render(<StepSets experimentId="exp_x" />);
+      expect(await toggle()).toBeDisabled();
+      expect(screen.getByText("Python 3.10 이상이 없어 AgentDojo를 쓸 수 없습니다")).toBeInTheDocument();
+    });
+
+    it("an AgentDojo refusal after the KLASS start stays and links to step 3", async () => {
+      setup({ onAd: () => ({ status: 400, json: { error: "openrouter_key_missing" } }) });
+      render(<StepSets experimentId="exp_x" />);
+      fireEvent.click(await toggle());
+      await go();
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("OpenRouter 모델을 돌리려면 설정에서 OpenRouter 키를 넣으세요.");
+      expect(within(alert).getByRole("link", { name: "3 실행" })).toHaveAttribute("href", "#/experiments/exp_x/3");
+      expect(window.location.hash).toBe("#/experiments/exp_x/2");
+    });
   });
 });

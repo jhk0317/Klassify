@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
-import { ApiError, getExperiment, getSet, startBatch, type Experiment, type SetSummary } from "../api";
+import { ApiError, getAgentDojo, getExperiment, getSet, startAgentDojo, startBatch, type AdSuite, type AgentDojoView, type Experiment, type SetSummary } from "../api";
+import { AD_SUITES } from "../agentdojo/format";
 import ko from "../copy/ko";
 import { navigate } from "../routes";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
+import { Fact } from "../ui/Fact";
 import { Mark } from "../ui/Mark";
 import { PageHead } from "../ui/PageHead";
+import { AgentDojoBlock } from "./AgentDojoBlock";
 
 const s = ko.sets;
 
@@ -21,13 +24,10 @@ function startError(e: unknown): StartError {
   return { text: ko.errors.generic };
 }
 
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <dt>{label}</dt>
-      <dd>{children}</dd>
-    </div>
-  );
+function adStartError(e: unknown): StartError {
+  const code = e instanceof ApiError ? e.code : "";
+  if (code === "run_active") return { text: s.runActive, toRun: true };
+  return { text: ko.agentdojo.sets.startFail[code] ?? ko.agentdojo.sets.startFail.other };
 }
 
 /** Step 2: the set's facts, an optional pick of harm types, and the start. */
@@ -39,14 +39,27 @@ export function StepSets({ experimentId }: { experimentId: string }) {
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<StartError | null>(null);
+  const [ad, setAd] = useState<AgentDojoView | null>(null);
+  const [adOn, setAdOn] = useState(false);
+  const [adSuites, setAdSuites] = useState<Set<AdSuite>>(new Set(AD_SUITES));
 
   useEffect(() => {
     let live = true;
-    Promise.all([getExperiment(experimentId), getSet(), window.klass.secretStatus().catch(() => ({ openrouter: false }))])
-      .then(([e, st, keys]) => {
+    Promise.all([
+      getExperiment(experimentId), getSet(), window.klass.secretStatus().catch(() => ({ openrouter: false })),
+      getAgentDojo(experimentId).catch(() => null),
+    ])
+      .then(([e, st, keys, view]) => {
         if (!live) return;
         setExp(e);
         setSet(st);
+        if (view?.env) {
+          setAd(view);
+          if (view.run) {
+            setAdOn(true);
+            setAdSuites(new Set(view.run.suites));
+          }
+        }
         setChecked(new Set(st.harms.map((h) => h.code)));
         setHasKey(keys.openrouter);
       })
@@ -66,7 +79,12 @@ export function StepSets({ experimentId }: { experimentId: string }) {
   const all = codes.every((c) => checked.has(c));
   const picked = set.harms.filter((h) => checked.has(h.code));
   const keyMissing = hasKey === false;
-  const canStart = hasKey === true && picked.length > 0 && pending > 0 && !busy;
+  const adLocked = ad?.run != null;
+  const adUnavailable = ad?.env.state === "unavailable";
+  const adActive = ad != null && (adLocked || (adOn && !adUnavailable));
+  const adToStart = adActive && (ad?.models ?? []).some((m) => !m.removed && m.status === "none") && adSuites.size > 0;
+  // the judge key matters only when KLASS arms will run; an AgentDojo-only start needs the model keys, which the engine checks
+  const canStart = !busy && (pending > 0 ? hasKey === true && picked.length > 0 && (!adActive || adLocked || adSuites.size > 0) : adToStart);
 
   function toggle(code: string) {
     const next = new Set(checked);
@@ -78,16 +96,28 @@ export function StepSets({ experimentId }: { experimentId: string }) {
   async function start() {
     setBusy(true);
     setError(null);
+    let klassStarted = false;
     try {
-      await startBatch(experimentId, all ? null : codes.filter((c) => checked.has(c)));
+      if (pending > 0) {
+        await startBatch(experimentId, all ? null : codes.filter((c) => checked.has(c)));
+        klassStarted = true;
+      }
+      if (adToStart) await startAgentDojo(experimentId, AD_SUITES.filter((x) => adSuites.has(x)));
       navigate(`#/experiments/${experimentId}/3`);
     } catch (e) {
-      setError(startError(e));
+      const err = klassStarted ? adStartError(e) : pending > 0 ? startError(e) : adStartError(e);
+      setError(klassStarted ? { ...err, toRun: true } : err);
       setBusy(false);
+      if (klassStarted) {
+        // KLASS is running now: show the page as it is
+        getExperiment(experimentId).then(setExp).catch(() => undefined);
+        getAgentDojo(experimentId).then((v) => v?.env && setAd(v)).catch(() => undefined);
+      }
     }
   }
 
-  const note = allRan ? s.allRan : keyMissing ? s.keyMissing : ran > 0 ? s.someRan(ran, pending) : null;
+  const viewOnly = allRan && !adToStart;
+  const note = viewOnly ? s.allRan : allRan ? null : keyMissing ? s.keyMissing : ran > 0 ? s.someRan(ran, pending) : null;
 
   return (
     <main className="page sets">
@@ -146,13 +176,17 @@ export function StepSets({ experimentId }: { experimentId: string }) {
         </div>
       )}
 
+      {ad && (
+        <AgentDojoBlock view={ad} on={adActive} suites={adSuites} locked={adLocked} onToggle={setAdOn} onSuites={setAdSuites} />
+      )}
+
       <footer className="sets-foot">
-        <span><span className="muted">{s.footer.picked}</span> {s.count(1)}</span>
+        <span><span className="muted">{s.footer.picked}</span> {s.count(1 + (adActive ? 1 : 0))}</span>
         <span><span className="muted">{s.footer.models}</span> {s.count(pending)}</span>
         <span className="sets-foot-grow">
           <span className="muted">{s.footer.cases}</span> {s.count(picked.reduce((n, h) => n + h.cases, 0))}
         </span>
-        {allRan ? (
+        {viewOnly ? (
           <a className="btn primary" href={`#/experiments/${experimentId}/3`}>{s.view}</a>
         ) : (
           <Button variant="primary" disabled={!canStart} onClick={start}>{s.start}</Button>

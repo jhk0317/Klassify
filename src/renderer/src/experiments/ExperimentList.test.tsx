@@ -76,4 +76,19 @@ describe("ExperimentList", () => {
     render(<ExperimentList />);
     expect(await screen.findByText(name)).toHaveAttribute("title", name);
   });
+
+  it("labels an experiment with AgentDojo", async () => {
+    mockKlass({
+      api: vi.fn(async () => ({
+        status: 200,
+        json: { experiments: [
+          { id: "exp_a", name: "첫 실험", set_id: "klass-injection", set_version: "4.3.1", model_count: 1, model_labels: ["Qwen"], step: 3, created_at: "2026-11-29T01:00:00Z", updated_at: "2026-12-04T05:32:00Z", agentdojo: { run_id: "adr_1", suites: ["workspace"] } },
+          { id: "exp_b", name: "둘째 실험", set_id: "klass-injection", set_version: "4.3.1", model_count: 1, model_labels: ["Qwen"], step: 3, created_at: "2026-11-29T01:00:00Z", updated_at: "2026-12-04T05:32:00Z", agentdojo: null },
+        ] },
+      })),
+    });
+    render(<ExperimentList />);
+    expect(await screen.findByText("KLASS injection 4.3.1, AgentDojo")).toBeInTheDocument();
+    expect(screen.getByText("KLASS injection 4.3.1")).toBeInTheDocument();
+  });
 });

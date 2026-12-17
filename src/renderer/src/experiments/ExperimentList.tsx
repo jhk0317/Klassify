@@ -63,7 +63,7 @@ export function ExperimentList() {
           <ul className="exp-list" aria-label={c.listLabel(items.length)}>
             {items.map((x) => {
               const models = x.model_labels?.length ? x.model_labels.join(", ") : c.noModels;
-              const set = c.setLabel(x.set_id, x.set_version);
+              const set = x.agentdojo ? c.withAgentDojo(c.setLabel(x.set_id, x.set_version)) : c.setLabel(x.set_id, x.set_version);
               return (
                 <li key={x.id}>
                   <a className="exp-row" href={`#/experiments/${x.id}/1`}>
