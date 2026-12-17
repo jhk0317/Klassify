@@ -151,6 +151,8 @@ export function StepReport({ expId }: { expId: string }) {
       <main className="page rp">
         <PageHead title={ko.steps[4]} lead={r.notReady} />
         <a href={`#/experiments/${expId}/3`}>{r.toRun}</a>
+        {/* a separate benchmark: an unfinished KLASS batch does not hide AgentDojo's finished numbers (R18) */}
+        <AgentDojoSection expId={expId} />
       </main>
     );
   }

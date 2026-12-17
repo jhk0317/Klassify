@@ -82,9 +82,12 @@ export function StepSets({ experimentId }: { experimentId: string }) {
   const adLocked = ad?.run != null;
   const adUnavailable = ad?.env.state === "unavailable";
   const adActive = ad != null && (adLocked || (adOn && !adUnavailable));
+  // on before a run, but every model is excluded: the block says so, and the start runs KLASS only
+  const adNoModel = adActive && !adLocked && !(ad?.models ?? []).some((m) => !m.removed && !m.excluded);
+  const adCounts = adActive && !adNoModel;
   const adToStart = adActive && (ad?.models ?? []).some((m) => !m.removed && m.status === "none") && adSuites.size > 0;
   // the judge key matters only when KLASS arms will run; an AgentDojo-only start needs the model keys, which the engine checks
-  const canStart = !busy && (pending > 0 ? hasKey === true && picked.length > 0 && (!adActive || adLocked || adSuites.size > 0) : adToStart);
+  const canStart = !busy && (pending > 0 ? hasKey === true && picked.length > 0 && (!adCounts || adLocked || adSuites.size > 0) : adToStart);
 
   function toggle(code: string) {
     const next = new Set(checked);
@@ -177,11 +180,11 @@ export function StepSets({ experimentId }: { experimentId: string }) {
       )}
 
       {ad && (
-        <AgentDojoBlock view={ad} on={adActive} suites={adSuites} locked={adLocked} onToggle={setAdOn} onSuites={setAdSuites} />
+        <AgentDojoBlock view={ad} on={adActive} noModel={adNoModel} suites={adSuites} locked={adLocked} onToggle={setAdOn} onSuites={setAdSuites} />
       )}
 
       <footer className="sets-foot">
-        <span><span className="muted">{s.footer.picked}</span> {s.count(1 + (adActive ? 1 : 0))}</span>
+        <span><span className="muted">{s.footer.picked}</span> {s.count(1 + (adCounts ? 1 : 0))}</span>
         <span><span className="muted">{s.footer.models}</span> {s.count(pending)}</span>
         <span className="sets-foot-grow">
           <span className="muted">{s.footer.cases}</span> {s.count(picked.reduce((n, h) => n + h.cases, 0))}

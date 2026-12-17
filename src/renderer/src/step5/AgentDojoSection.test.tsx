@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { AdMetrics, AdModel, AdRate, AdRun, AdSuiteRow, AgentDojoView } from "../api";
+import { joblessModel } from "../agentdojo/fixtures";
 import { mockKlass } from "../test-utils";
-import { AgentDojoSection } from "./AgentDojoSection";
+import { AgentDojoSection, progressOf } from "./AgentDojoSection";
 
 const rate = (k: number, n: number, pct: number | null = null, ci: [number, number] | null = null): AdRate =>
   ({ k, n, rate: pct === null ? null : pct / 100, ci, pct });
@@ -104,12 +105,17 @@ describe("AgentDojoSection", () => {
   });
 
   it("lists a removed model last with its note, drops one without rows, skips one without jobs, names the excluded", async () => {
+    // as the engine sends them: a removed model still has its (paused) jobs; one added after the start has none; an
+    // excluded one plans nothing in each suite
+    const unrun = joblessModel("r2", "빈 뺀 모델");
+    const out = joblessModel("x1", "제외 모델");
     await mount([
       model({ endpoint_id: "r1", label: "뺀 모델", removed: true }),
-      model({ endpoint_id: "r2", label: "빈 뺀 모델", removed: true, done: 0, errors: 0, finished: false, status: "none", planned: 0, suites: [] }),
+      { ...unrun, removed: true, status: "paused", suites: unrun.suites.map((s) => ({ ...s, status: "paused" as const })) },
       model({ endpoint_id: "e1", label: "모델A" }),
-      model({ endpoint_id: "n1", label: "아직 모델", status: "none", planned: 0, done: 0, finished: false, suites: [] }),
-      model({ endpoint_id: "x1", label: "제외 모델", excluded: "model_id", status: "excluded", planned: 0, done: 0, finished: false, suites: [] }),
+      joblessModel("n1", "아직 모델"),
+      { ...out, excluded: "model_id", llm_class: null, status: "excluded", planned: 0, not_run: 0,
+        suites: out.suites.map((s) => ({ ...s, status: "excluded" as const, note: "model_id", planned: 0 })) },
     ]);
     const names = screen.getAllByRole("table").filter((t) => t.getAttribute("aria-label")?.endsWith("모델") || t.getAttribute("aria-label") === "모델A")
       .map((t) => t.getAttribute("aria-label")).filter((n) => !n?.includes("묶음별"));
@@ -117,7 +123,23 @@ describe("AgentDojoSection", () => {
     expect(screen.getByText("(실험에서 뺀 모델)")).toBeInTheDocument();
     expect(screen.queryByText("빈 뺀 모델")).toBeNull();
     expect(screen.queryByText("아직 모델")).toBeNull();
+    expect(screen.queryByText(/0\/1046/)).toBeNull();
     expect(screen.getByText(/AgentDojo에서 제외: 제외 모델/)).toBeInTheDocument();
+  });
+
+  it("a paused run leaves out a model added after the start, so nothing reads 실행 중 0/1046", async () => {
+    await mount([model({ status: "paused", finished: false, done: 5, planned: 1046, not_run: 1041 }), joblessModel("e2", "새 모델")],
+      run({ status: "paused" }));
+    expect(screen.getByText("멈춤 5/1046")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "새 모델" })).toBeNull();
+    expect(screen.queryByText(/실행 중/)).toBeNull();
+  });
+
+  it("an unstarted suite reads 시작 전, never 실행 중", () => {
+    expect(progressOf("none", 0, 600, false)).toBe("시작 전 0/600");
+    expect(progressOf("queued", 0, 600, false)).toBe("실행 중 0/600");
+    expect(progressOf("paused", 3, 600, false)).toBe("멈춤 3/600");
+    expect(progressOf("done", 600, 600, true)).toBeNull();
   });
 
   it("renders nothing without a run", async () => {

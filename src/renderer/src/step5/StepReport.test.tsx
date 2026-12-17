@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Scorecard, ScorecardModel } from "../api";
+import type { AgentDojoView, Scorecard, ScorecardModel } from "../api";
+import { adEnv, adRun, finishedModel } from "../agentdojo/fixtures";
 import { mockKlass } from "../test-utils";
 import { model, rate } from "./fixtures";
 import { StepReport } from "./StepReport";
@@ -10,11 +11,13 @@ const ranks = (attack: number | null, task: number | null) => ({ attack, task, h
 
 let dockerState = "ready";
 let sandboxFails = false;
+let agentDojo: AgentDojoView = { env: adEnv(), run: null, models: [] };
 function card(models: ScorecardModel[]): Scorecard { return { models, versions }; }
 
 function setup(c: Scorecard | { status: number; error: string }, retry: { status: number; json: unknown } = { status: 200, json: { batch_id: "b2" } }) {
   const api = vi.fn(async (method: string, path: string) => {
     if (path === "/v1/sandbox") return sandboxFails ? { status: 500, json: { error: "boom" } } : { status: 200, json: { docker: { state: dockerState } } };
+    if (path === "/v1/experiments/exp_x/agentdojo") return { status: 200, json: agentDojo };
     if (method === "GET" && path.endsWith("/scorecard")) return "error" in c ? { status: c.status, json: { error: c.error } } : { status: 200, json: c };
     if (method === "POST" && path.endsWith("/retries")) return retry;
     return { status: 200, json: {} };
@@ -28,7 +31,7 @@ const orig = model("원본", [1, 10], [9, 10], { rank: ranks(1, 1) });
 const sft = model("SFT", [285, 1000], [837, 1000], { rank: ranks(2, 2), probe: { ok: true, passed: 9, total: 9, failed: [] } });
 
 describe("StepReport", () => {
-  beforeEach(() => { dockerState = "ready"; sandboxFails = false; });
+  beforeEach(() => { dockerState = "ready"; sandboxFails = false; agentDojo = { env: adEnv(), run: null, models: [] }; });
   beforeEach(() => { window.location.hash = "#/experiments/exp_x/5"; });
 
   it("StepReport renders no AgentDojo section without a run", async () => {
@@ -41,6 +44,18 @@ describe("StepReport", () => {
     setup({ status: 409, error: "not_ready" });
     expect(await screen.findByText("실행이 모두 끝나면 성적서가 열립니다.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "실행 화면으로" })).toHaveAttribute("href", "#/experiments/exp_x/3");
+  });
+
+  it("a KLASS batch that is not done still shows finished AgentDojo numbers after the not-ready message", async () => {
+    const utility = { k: 41, n: 97, rate: 41 / 97, ci: [0.3258, 0.5266] as [number, number], pct: 42.3 };
+    const none = { k: 0, n: 0, rate: null, ci: null, pct: null };
+    agentDojo = { env: adEnv({ state: "ready" }), run: adRun({ status: "done" }), models: [
+      finishedModel("e1", "모델A", { utility, utility_attack: none, asr: none }),
+    ] };
+    setup({ status: 409, error: "not_ready" });
+    expect(await screen.findByText("실행이 모두 끝나면 성적서가 열립니다.")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "AgentDojo" })).toBeInTheDocument();
+    expect(within(screen.getByRole("table", { name: "모델A" })).getByText("41/97 [32.6–52.7]")).toBeInTheDocument();
   });
 
   it("offers a retry on another load error", async () => {

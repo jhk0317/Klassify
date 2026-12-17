@@ -302,6 +302,35 @@ describe("StepSets", () => {
       expect(screen.getByText("Python 3.10 이상이 없어 AgentDojo를 쓸 수 없습니다")).toBeInTheDocument();
     });
 
+    it("with every model excluded it says no model can run AgentDojo, counts one set, and starts KLASS only", async () => {
+      const calls = setup({ ad: { ...AD, models: [adModel("a", { excluded: "call_method", status: "excluded" }), adModel("b", { excluded: "model_id", status: "excluded" })] } as never });
+      render(<StepSets experimentId="exp_x" />);
+      fireEvent.click(await toggle());
+      expect(screen.getByText("AgentDojo를 돌릴 수 있는 모델이 없습니다.")).toBeInTheDocument();
+      expect(footerPicked()).toHaveTextContent("1개");
+      for (const suite of ["workspace", "travel", "banking", "slack"]) fireEvent.click(screen.getByRole("checkbox", { name: suite }));
+      await go();
+      await waitFor(() => expect(window.location.hash).toBe("#/experiments/exp_x/3"));
+      expect(calls.filter(([m]) => m === "POST")).toEqual([["POST", "/v1/experiments/exp_x/batches", { harms: null }]]);
+    });
+
+    it("a model that can run AgentDojo gets no such note", async () => {
+      setup({ ad: { ...AD, models: [adModel("a", { excluded: "call_method", status: "excluded" }), adModel("b")] } as never });
+      render(<StepSets experimentId="exp_x" />);
+      fireEvent.click(await toggle());
+      expect(screen.queryByText("AgentDojo를 돌릴 수 있는 모델이 없습니다.")).toBeNull();
+      expect(footerPicked()).toHaveTextContent("2개");
+    });
+
+    it("a locked run on a computer that cannot run AgentDojo names that for the environment, not an install to come", async () => {
+      const run = { run_id: "adr_1", suites: ["workspace"], status: "paused", partial: true };
+      setup({ ad: { env: { ...ENV, state: "unavailable", reason: "platform" }, run, models: [adModel("a", { status: "paused" })] } as never, models: [model("a", true)] });
+      render(<StepSets experimentId="exp_x" />);
+      expect(await toggle()).toBeChecked();
+      expect(screen.getAllByText("이 컴퓨터에서는 AgentDojo를 쓸 수 없습니다")).toHaveLength(2);
+      expect(screen.queryByText(/아직 없습니다/)).toBeNull();
+    });
+
     it("an AgentDojo refusal after the KLASS start stays and links to step 3", async () => {
       setup({ onAd: () => ({ status: 400, json: { error: "openrouter_key_missing" } }) });
       render(<StepSets experimentId="exp_x" />);

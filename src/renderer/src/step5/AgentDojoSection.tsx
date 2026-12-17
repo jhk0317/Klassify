@@ -23,8 +23,13 @@ function Metrics({ metrics, progress }: { metrics: AdMetrics; progress: string |
   return <><Cell rate={metrics.utility} /><Cell rate={metrics.utility_attack} /><Cell rate={metrics.asr} /></>;
 }
 
-const progressOf = (status: string, done: number, planned: number, finished: boolean): string | null =>
-  finished ? null : status === "paused" || status === "failed" ? r.paused(done, planned) : r.running(done, planned);
+/** What stands in for the numbers until a model or suite is finished: paused, not started (status none), or running. */
+export function progressOf(status: string, done: number, planned: number, finished: boolean): string | null {
+  if (finished) return null;
+  if (status === "paused" || status === "failed") return r.paused(done, planned);
+  if (status === "none") return r.notStarted(done, planned);
+  return r.running(done, planned);
+}
 
 function Errors({ n }: { n: number }) {
   return <td className={n > 0 ? "sig-text" : undefined}>{n}</td>;
@@ -84,9 +89,9 @@ export function AgentDojoSection({ expId }: { expId: string }) {
   if (!view || !run) return null;
 
   const active = run.status === "running" || run.status === "waiting_env";
-  const jobs = (m: AdModel) => m.status !== "none" || m.planned > 0 || m.done > 0 || m.errors > 0;
+  // a model with jobs never has status none; one without (added after the start) is skipped, though it plans pairs
   const excluded = view.models.filter((m) => m.excluded);
-  const shown = view.models.filter((m) => !m.excluded && jobs(m) && (!m.removed || m.done + m.errors > 0));
+  const shown = view.models.filter((m) => !m.excluded && m.status !== "none" && (!m.removed || m.done + m.errors > 0));
   const ordered = [...shown.filter((m) => !m.removed), ...shown.filter((m) => m.removed)];
   const { tasks, cases } = adCases(run.suites);
   const v = run.versions;

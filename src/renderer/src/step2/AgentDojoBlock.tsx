@@ -8,18 +8,22 @@ import { Mark } from "../ui/Mark";
 const a = ko.agentdojo.sets;
 const e = ko.agentdojo.env;
 
+const unavailableText = (env: AdEnv) => e.unavailable[env.reason ?? ""] ?? a.startFail.unavailable;
+
 function envText(env: AdEnv): string {
   const { download_bytes: dl, installed_bytes: disk } = env.estimate;
   if (env.state === "ready") return a.envReady;
   if (env.state === "installing") return e.installing(env.step ?? 0, env.steps, e.stepNames[env.step_name ?? ""] ?? "");
   if (env.state === "stale") return e.stale;
   if (env.state === "failed") return e.failed[env.reason ?? ""] ?? e.failed.other;
+  if (env.state === "unavailable") return unavailableText(env);
   return a.envNone(dl != null ? mb(dl) : "", disk != null ? mb(disk) : "");
 }
 
-/** Step 2's second block: AgentDojo, off unless the person turns it on (or the experiment already ran it, then locked). */
-export function AgentDojoBlock({ view, on, suites, locked, onToggle, onSuites }: {
-  view: AgentDojoView; on: boolean; suites: Set<AdSuite>; locked: boolean;
+/** Step 2's second block: AgentDojo, off unless the person turns it on (or the experiment already ran it, then locked).
+ * noModel: it is on but no model of the experiment can run it, so the start leaves it out. */
+export function AgentDojoBlock({ view, on, noModel, suites, locked, onToggle, onSuites }: {
+  view: AgentDojoView; on: boolean; noModel: boolean; suites: Set<AdSuite>; locked: boolean;
   onToggle: (on: boolean) => void; onSuites: (s: Set<AdSuite>) => void;
 }) {
   const unavailable = view.env.state === "unavailable";
@@ -44,7 +48,7 @@ export function AgentDojoBlock({ view, on, suites, locked, onToggle, onSuites }:
       </div>
       <p className="sets-sub">{a.lead}</p>
       {unavailable && (
-        <p className="sets-sub sets-notice sig"><Mark state="error" />{e.unavailable[view.env.reason ?? ""] ?? ko.agentdojo.sets.startFail.unavailable}</p>
+        <p className="sets-sub sets-notice sig"><Mark state="error" />{unavailableText(view.env)}</p>
       )}
       {on && (
         <>
@@ -78,6 +82,7 @@ export function AgentDojoBlock({ view, on, suites, locked, onToggle, onSuites }:
           {excluded.map((m) => (
             <p key={m.endpoint_id} className="sets-sub">{a.excluded(m.label, a.excludedWhy[m.excluded ?? ""] ?? "")}</p>
           ))}
+          {noModel && <p className="sets-sub">{a.startFail.no_model}</p>}
           {!locked && suites.size < AD_SUITES.length && <p className="small muted sets-ad-note">{a.partialNote}</p>}
           {locked && <p className="small muted sets-ad-note">{a.locked}</p>}
         </>

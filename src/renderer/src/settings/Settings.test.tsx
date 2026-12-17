@@ -285,6 +285,35 @@ describe("Settings", () => {
       expect(await within(ad()).findByText("AgentDojo가 돌고 있어 지금은 지울 수 없습니다.")).toBeInTheDocument();
     });
 
+    it("refused 다시 설치 says it cannot reinstall now, and another failure shows the generic error", async () => {
+      mockKlass({
+        api: vi.fn(async (method: string, path: string) => {
+          if (path === "/v1/agentdojo/install" && method === "POST") return { status: 409, json: { error: "run_active" } };
+          if (path === "/v1/agentdojo" && method === "DELETE") return { status: 500, json: { error: "boom" } };
+          if (path.startsWith("/v1/agentdojo")) return { status: 200, json: env({ state: "ready", size_bytes: 187_000_000 }) };
+          return { status: 200, json: path === "/v1/sandbox" ? { docker: { state: "missing" } } : { engine_version: "e", set: { id: "klass-injection", version: "4.3.1" }, probe_version: "p", python: "3" } };
+        }),
+      });
+      render(<Settings />);
+      await screen.findByText("준비됨 0.1.35, 약 190MB");
+      fireEvent.click(within(ad()).getByRole("button", { name: "다시 설치" }));
+      expect(await within(ad()).findByText("AgentDojo가 돌고 있어 지금은 다시 설치할 수 없습니다.")).toBeInTheDocument();
+      expect(within(ad()).queryByText("AgentDojo가 돌고 있어 지금은 지울 수 없습니다.")).toBeNull();
+      fireEvent.click(within(ad()).getByRole("button", { name: "지우기" }));
+      expect(await within(ad()).findByText("요청을 처리하지 못했습니다. 잠시 뒤 다시 누르세요.")).toBeInTheDocument();
+      expect(within(ad()).queryByText(/다시 설치할 수 없습니다/)).toBeNull();
+    });
+
+    it("ready without a size, or under 10 MB, shows the version alone", async () => {
+      withEnv(() => ({ json: env({ state: "ready", size_bytes: null }) }));
+      const a = render(<Settings />);
+      expect(await screen.findByText("준비됨 0.1.35")).toBeInTheDocument();
+      a.unmount();
+      withEnv(() => ({ json: env({ state: "ready", size_bytes: 4_000_000 }) }));
+      render(<Settings />);
+      expect(await screen.findByText("준비됨 0.1.35")).toBeInTheDocument();
+    });
+
     it("failed with hash shows its copy and 지금 설치", async () => {
       withEnv(() => ({ json: env({ state: "failed", reason: "hash" }) }));
       render(<Settings />);

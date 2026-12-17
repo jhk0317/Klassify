@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { AdEnv, AdMetrics, AdModel, AdRun, AdSuiteRow, AgentDojoView } from "../api";
+import { adRun, finishedModel, joblessModel } from "../agentdojo/fixtures";
 import { mockKlass } from "../test-utils";
 import { AgentDojoPanel } from "./AgentDojoPanel";
 
@@ -94,13 +95,22 @@ describe("AgentDojoPanel", () => {
   });
 
   it("lists a removed model last, and a model without jobs does not read as finished", async () => {
-    await mount(view("running", [
-      model({ endpoint_id: "e2", label: "빠진", removed: true }),
-      model({ endpoint_id: "e1", label: "남은" }),
-      model({ endpoint_id: "e3", label: "새", status: "none", suites: [suite({ status: "none", done: 0, errors: 0 })] }),
-    ]));
+    // a run on every suite that has ended (the lead says 모두 끝났습니다) and a model added after it, as the engine sends them
+    await mount({ env: env(), run: adRun({ status: "done" }), models: [
+      finishedModel("e2", "빠진", undefined, { removed: true }),
+      finishedModel("e1", "남은"),
+      joblessModel("e3", "새"),
+    ] });
+    expect(screen.getByText("모두 끝났습니다.")).toBeInTheDocument();
     const heads = screen.getAllByRole("rowheader").map((h) => h.textContent);
     expect(heads).toEqual(["남은", "새", "빠진 (실험에서 뺀 모델)"]);
+    const rows = screen.getAllByRole("row");
+    const at = rows.findIndex((r) => within(r).queryByRole("rowheader", { name: "새" }));
+    const mine = rows.slice(at, at + 4).map((r) => Array.from(r.querySelectorAll("td")).map((c) => c.textContent));
+    expect(mine).toEqual([
+      ["workspace", "0/600", "0", "시작 전"], ["travel", "0/160", "0", "시작 전"],
+      ["banking", "0/160", "0", "시작 전"], ["slack", "0/126", "0", "시작 전"],
+    ]);
   });
 
   it("polls every 2 seconds while running and every 10 when done", async () => {

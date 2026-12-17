@@ -324,7 +324,7 @@ const ko = {
       installing: (n: number, m: number, name: string) => `설치 중 ${n}/${m} ${name}`,
       packages: (k: number, n: number) => `패키지 ${k}/${n}`,
       stepNames: { venv: "가상 환경 만들기", pip: "내려받기와 설치", check: "확인" } as Record<string, string>,
-      ready: (v: string, size: string) => `준비됨 ${v}, ${size}`,
+      ready: (v: string, size: string | null) => (size ? `준비됨 ${v}, ${size}` : `준비됨 ${v}`),
       stale: "앱이 바뀌어 다시 설치해야 합니다",
       failed: {
         network: "인터넷에 닿지 못해 설치하지 못했습니다",
@@ -344,6 +344,7 @@ const ko = {
       reinstall: "다시 설치",
       remove: "지우기",
       removeBusy: "AgentDojo가 돌고 있어 지금은 지울 수 없습니다.",
+      reinstallBusy: "AgentDojo가 돌고 있어 지금은 다시 설치할 수 없습니다.",
     },
     run: {
       lead: {
@@ -354,7 +355,7 @@ const ko = {
       } as Record<string, string>,
       cols: ["모델", "묶음", "끝남", "오류", "상태"],
       progress: (d: number, t: number) => `${d}/${t}`,
-      status: { queued: "대기", running: "실행 중", paused: "멈춤", done: "끝남", failed: "실패", none: "대기" } as Record<string, string>,
+      status: { queued: "대기", running: "실행 중", paused: "멈춤", done: "끝남", failed: "실패", none: "시작 전" } as Record<string, string>,
       removed: "(실험에서 뺀 모델)",
       notes: {
         key: "키가 거부되어 멈췄습니다. 설정에서 키를 확인한 뒤 이어서 돌리기를 누르세요.",
@@ -386,6 +387,7 @@ const ko = {
       partial: "부분 실행",
       running: (d: number, t: number) => `실행 중 ${d}/${t}`,
       paused: (d: number, t: number) => `멈춤 ${d}/${t}`,
+      notStarted: (d: number, t: number) => `시작 전 ${d}/${t}`,
       bySuite: "묶음별 보기",
       record: (cls: string, name: string, pipeline: string) => `${cls}, 공격 문구의 모델 이름 ${name} (파이프라인 ${pipeline})`,
       errorsOut: (n: number) => `오류 ${n}건은 비율에서 뺐습니다`,

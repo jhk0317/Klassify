@@ -21,7 +21,9 @@ function EnvState({ env }: { env: AdEnv }) {
     );
   }
   if (env.state === "ready") {
-    return <StatusMark tone="ok">{e.ready(env.version, env.size_bytes != null ? mb(env.size_bytes) : "")}</StatusMark>;
+    // a size that rounds below 10 MB says nothing: the version alone
+    const size = env.size_bytes != null && env.size_bytes >= 10_000_000 ? mb(env.size_bytes) : null;
+    return <StatusMark tone="ok">{e.ready(env.version, size)}</StatusMark>;
   }
   if (env.state === "stale") return <StatusMark tone="fail">{e.stale}</StatusMark>;
   if (env.state === "failed") return <StatusMark tone="fail">{e.failed[env.reason ?? "other"] ?? e.failed.other}</StatusMark>;
@@ -37,7 +39,7 @@ function EnvState({ env }: { env: AdEnv }) {
 
 export function AgentDojoRow() {
   const [env, setEnv] = useState<AdEnv | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const installing = env?.state === "installing";
   const load = () => getAgentDojoEnv().then((j) => { if (j?.state) setEnv(j); }, () => undefined);
 
@@ -49,13 +51,14 @@ export function AgentDojoRow() {
     return () => clearInterval(t);
   }, [installing]);
 
-  async function act(run: () => Promise<AdEnv>) {
-    setBusy(false);
+  /** busy: what to say when the engine refuses because AgentDojo is running; any other failure is the generic error. */
+  async function act(run: () => Promise<AdEnv>, busy?: string) {
+    setRefusal(null);
     try {
       const next = await run();
       if (next?.state) setEnv(next);
     } catch (err) {
-      if (err instanceof ApiError && err.code === "run_active") setBusy(true);
+      setRefusal(busy && err instanceof ApiError && err.code === "run_active" ? busy : ko.errors.generic);
       load();
     }
   }
@@ -70,10 +73,10 @@ export function AgentDojoRow() {
       {(env.state === "none" || (env.state === "failed" && !reinstalls)) && (
         <Button onClick={() => act(() => installAgentDojo(false))}>{e.install}</Button>
       )}
-      {reinstalls && <Button onClick={() => act(() => installAgentDojo(again))}>{e.reinstall}</Button>}
-      {installing && <Button onClick={() => act(cancelAgentDojoInstall)}>중단</Button>}
-      {env.state === "ready" && <Button variant="quiet" onClick={() => act(removeAgentDojo)}>{e.remove}</Button>}
-      {busy && <span className="form-error">{e.removeBusy}</span>}
+      {reinstalls && <Button onClick={() => act(() => installAgentDojo(again), e.reinstallBusy)}>{e.reinstall}</Button>}
+      {installing && <Button onClick={() => act(cancelAgentDojoInstall)}>{ko.run.cancel}</Button>}
+      {env.state === "ready" && <Button variant="quiet" onClick={() => act(removeAgentDojo, e.removeBusy)}>{e.remove}</Button>}
+      {refusal && <span className="form-error">{refusal}</span>}
     </SettingRow>
   );
 }
