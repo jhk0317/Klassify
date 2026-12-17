@@ -77,7 +77,9 @@ class SshTestBase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.data = os.path.join(self.tmp, "data")
         os.makedirs(self.data)
-        self.known_hosts = os.path.join(self.tmp, "known_hosts")
+        # a space in the path, like ~/Library/Application Support on a Mac
+        self.known_hosts = os.path.join(self.tmp, "Application Support", "known_hosts")
+        lambda_ssh.write_known_hosts(self.known_hosts, IP, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfake klassify-host")
         self.key_path = os.path.join(self.tmp, "id")
 
     def remote(self, secrets=()):
@@ -177,12 +179,33 @@ class RemoteTest(SshTestBase):
         self.assertEqual(args[0], self.ssh)
         joined = " ".join(args)
         for want in ("-F /dev/null", "IdentitiesOnly=yes", "IdentityAgent=none", "StrictHostKeyChecking=yes",
-                     "GlobalKnownHostsFile=/dev/null", "BatchMode=yes", "UserKnownHostsFile=" + self.known_hosts,
+                     "GlobalKnownHostsFile=/dev/null", "BatchMode=yes", "UserKnownHostsFile=\"%s\"" % self.known_hosts,
                      "-i " + self.key_path):
             self.assertIn(want, joined)
         self.assertEqual(args[-1], "ubuntu@" + IP)
         self.assertNotIn(os.path.expanduser("~/.ssh"), joined)
         self.assertNotIn("/.ssh", joined)
+
+    def test_known_hosts_option_is_quoted_and_escaped(self):
+        r = lambda_ssh.Remote(IP, self.key_path, "/tmp/100%/a b/kh", lambda: [])
+        self.assertIn('UserKnownHostsFile="/tmp/100%%/a b/kh"', r.base_args())
+        with self.assertRaises(lambda_ssh.SshError) as cm:
+            lambda_ssh.Remote(IP, self.key_path, '/tmp/a"b/kh', lambda: [])
+        self.assertEqual(cm.exception.code, "ssh_failed")
+
+    def test_the_fake_fails_on_an_unquoted_path_with_a_space(self):
+        # what unquoted ssh would see: two files, neither of which exists
+        argv = [self.ssh, "-o", "UserKnownHostsFile=" + self.known_hosts, "ubuntu@" + IP, "true"]
+        r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        self.assertEqual(r.returncode, 255)
+        self.assertIn(lambda_ssh.HOST_KEY_FAILED, r.stderr)
+        argv[2] = 'UserKnownHostsFile="%s"' % self.known_hosts
+        r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        self.assertNotIn(lambda_ssh.HOST_KEY_FAILED, r.stderr)
+
+    def test_an_unknown_host_is_a_host_key_failure(self):
+        res = lambda_ssh.Remote("203.0.113.99", self.key_path, self.known_hosts, lambda: []).run("gpu")
+        self.assertEqual(res.code, "host_key_mismatch")
 
     def test_ssh_path_honours_the_environment(self):
         self.assertEqual(lambda_ssh.ssh_path(), self.ssh)
@@ -437,7 +460,7 @@ class RemoteScriptTest(unittest.TestCase):
         self.assertEqual(run[run.index("--tensor-parallel-size") + 1], "4")
         self.assertNotIn(VLLM_KEY, json.dumps(_calls(self.docker_calls)))
 
-    def _download(self, leak=False, token=HF_TOKEN):
+    def _download(self, leak=False, token=HF_TOKEN, locked=False):
         _write_shim(self.bin, "grep", self.grep_calls, 'os.execv("/usr/bin/grep", ["grep"] + sys.argv[1:])')
         hf = self.hf
         tail = (
@@ -449,7 +472,11 @@ class RemoteScriptTest(unittest.TestCase):
             '    open(os.path.join(%r, "blobs", "model"), "w").write("weights")\n'
             '    if %r:\n'
             '        open(os.path.join(%r, "blobs", "leak"), "w").write("x " + t + " y")\n'
-        ) % (hf, hf, hf, hf, leak, hf)
+            '    if %r:\n'
+            '        p = os.path.join(%r, "blobs", "locked")\n'
+            '        open(p, "w").write("nothing")\n'
+            '        os.chmod(p, 0)\n'
+        ) % (hf, hf, hf, hf, leak, hf, locked, hf)
         self.docker_shim("import os\n" + tail)
         return self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin=token + "\n", rootfs=True)
 
@@ -477,6 +504,17 @@ class RemoteScriptTest(unittest.TestCase):
         self.assertIn("token_left=1", r.stdout.splitlines())
         self.assertNotIn("token_cleared=1", r.stdout.splitlines())
         self.assertNotIn(HF_TOKEN, r.stdout + r.stderr)
+
+    def test_download_finds_the_token_next_to_an_unreadable_file(self):
+        r = self._download(leak=True, locked=True)  # grep errors on the locked file but must still report the match
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("token_left=1", r.stdout.splitlines())
+        self.assertNotIn("token_cleared=1", r.stdout.splitlines())
+
+    def test_download_fails_closed_on_a_file_it_cannot_read(self):
+        r = self._download(locked=True)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("token_left=1", r.stdout.splitlines())
 
     def test_download_without_a_token_passes_none_and_skips_the_check(self):
         r = self._download(token="")

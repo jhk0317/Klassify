@@ -134,8 +134,21 @@ step_watchdog_tick() {
 # download ---------------------------------------------------------------------------------------------------------
 
 # The grep patterns come from a descriptor (<(printf ...), printf is a builtin), so the token is in no argv.
-token_in_files() {  # token_in_files <file>...: succeeds when one of them holds the token
-  grep -lF -f <(printf '%s\n' "$HF_TOKEN") -- "$@" > /dev/null 2>&1
+# grep -q exits 0 on a match even when another file in the list errors (without -q a read error wins, status 2). Status 2
+# with no match is "unknown": the files are checked one by one, and one that still exists but cannot be read fails
+# closed (reported as left); one that vanished (a process that ended) is skipped.
+token_in_files() {  # token_in_files <file>...: succeeds when one of them holds the token, or cannot be checked
+  local rc=0 f
+  grep -qsF -f <(printf '%s\n' "$HF_TOKEN") -- "$@" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  [ "$rc" -eq 1 ] && return 1
+  for f in "$@"; do
+    rc=0
+    grep -qsF -f <(printf '%s\n' "$HF_TOKEN") -- "$f" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -ge 2 ] && [ -e "$f" ]; then return 0; fi
+  done
+  return 1
 }
 
 token_left() {

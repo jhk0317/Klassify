@@ -202,10 +202,17 @@ class Remote:
         self.key_path = key_path
         self.known_hosts = known_hosts
         self.hide = hide
+        if '"' in known_hosts:  # the path goes into ssh's option parser inside double quotes
+            raise SshError("ssh_failed", "the known_hosts path holds a double quote")
+
+    def _known_hosts_option(self) -> str:
+        """ssh parses an -o value like a config line, where UserKnownHostsFile takes whitespace-separated files, so a
+        path such as ~/Library/Application Support/... is quoted. ssh also expands %-tokens in it: % becomes %%."""
+        return 'UserKnownHostsFile="%s"' % self.known_hosts.replace("%", "%%")
 
     def base_args(self) -> List[str]:
         return [ssh_path(), "-F", "/dev/null", "-i", self.key_path, "-o", "IdentitiesOnly=yes",
-                "-o", "IdentityAgent=none", "-o", "UserKnownHostsFile=" + self.known_hosts,
+                "-o", "IdentityAgent=none", "-o", self._known_hosts_option(),
                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes",
                 "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
                 "-o", "LogLevel=ERROR", "ubuntu@" + self.ip]

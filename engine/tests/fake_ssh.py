@@ -12,6 +12,8 @@ It understands the three commands the engine sends:
 State keys (DEFAULTS below):
   steps           {name: {"out", "err", "code", "seconds"}}; a test may give only the fields it changes
   vllm            what the fake vLLM answers (see fake_vllm.py)
+  known_hosts     the file(s) named by -o UserKnownHostsFile (split the way OpenSSH splits a config line) must exist and
+                  hold a line for the target's IP, else "Host key verification failed." (exit 255)
   connect_fail    true -> "Connection refused", exit 255
   host_key_mismatch  true -> "Host key verification failed.", exit 255
   drop_tunnels    true -> a running tunnel exits 255 within 0.1 s
@@ -123,8 +125,9 @@ _OPTS_WITH_VALUE = {"-F", "-i", "-o", "-L", "-p", "-l", "-b", "-c", "-D", "-E", 
 
 
 def _parse(argv):
-    """(forward spec or None, remote command string) from an ssh argv."""
+    """(forward spec or None, remote command string, UserKnownHostsFile value or None, target) from an ssh argv."""
     forward = None
+    known_hosts = None
     i = 0
     target_at = None
     while i < len(argv):
@@ -132,6 +135,8 @@ def _parse(argv):
         if a in _OPTS_WITH_VALUE:
             if a == "-L" and i + 1 < len(argv):
                 forward = argv[i + 1]
+            if a == "-o" and i + 1 < len(argv) and argv[i + 1].startswith("UserKnownHostsFile="):
+                known_hosts = argv[i + 1][len("UserKnownHostsFile="):]
             i += 2
             continue
         if a.startswith("-"):
@@ -140,12 +145,31 @@ def _parse(argv):
         target_at = i
         break
     command = " ".join(argv[target_at + 1:]) if target_at is not None else ""
-    return forward, command
+    target = argv[target_at] if target_at is not None else ""
+    return forward, command, known_hosts, target
+
+
+def _host_known(value, target):
+    """Whether OpenSSH would find the target's address in the files `UserKnownHostsFile=<value>` names."""
+    ip = target.rpartition("@")[2]
+    try:
+        files = shlex.split(value or "")
+    except ValueError:
+        return False
+    for path in files:
+        path = path.replace("%%", "%")
+        try:
+            with open(path, encoding="utf-8") as f:
+                if any(line.split(" ")[0] == ip for line in f):
+                    return True
+        except OSError:
+            continue
+    return False
 
 
 def main(state_path, argv):
     st = _load(state_path)
-    forward, command = _parse(argv)
+    forward, command, known_hosts, target = _parse(argv)
     step = None
     match = re.match(r"^sudo -n bash %s (.*)$" % re.escape(REMOTE_PATH), command)
     if match:
@@ -162,6 +186,9 @@ def main(state_path, argv):
         sys.stderr.write("ssh: connect to host 203.0.113.10 port 22: Connection refused\n")
         return 255
     if st["host_key_mismatch"]:
+        sys.stderr.write("Host key verification failed.\n")
+        return 255
+    if not _host_known(known_hosts, target):
         sys.stderr.write("Host key verification failed.\n")
         return 255
     if step == "tunnel":
