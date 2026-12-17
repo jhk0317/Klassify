@@ -4,8 +4,10 @@ on 127.0.0.1, and real engine Contexts whose secrets hold the test keys.
 
 LambdaFakes(tmp) starts the fakes and points KLASS_LAMBDA_BASE_URL, KLASS_HF_BASE_URL and KLASS_SSH at them; close()
 stops every manager it made (tunnels close, nothing is terminated), closes the contexts, stops the fakes and puts the
-three variables back. The client's pacing gaps are zero while the fakes run, so a launch takes no real second per request.
-Key strings are built at run time so the repository never holds a key-looking literal.
+three variables back, whatever fails on the way. The client's pacing gaps are zero while the fakes run, so a launch
+takes no real second per request. restart() is the app quitting and opening again on the same data folder: the manager
+stops, its context closes, and a new context gets the same secrets. Key strings are built at run time so the repository
+never holds a key-looking literal.
 """
 import json
 import os
@@ -59,10 +61,12 @@ class LambdaFakes:
     # --- the engine -------------------------------------------------------------------------------------------
     def ctx(self, **manager_kwargs):
         """A real Context (no workers) with the Lambda key and the HF token set, and ctx.lambda_mgr the manager under
-        test (interval and boot_poll 0.05 unless given)."""
+        test (interval and boot_poll 0.05 unless given). Every endpoint's vLLM key set so far is set in it too."""
         ctx = build_context(self.data_dir, seed_path(), workers=False)
         ctx.secrets.set("lambda", LAMBDA_KEY)
         ctx.secrets.set("huggingface", HF_TOKEN)
+        for endpoint in ctx.app.endpoints():
+            ctx.secrets.set("endpoint:" + endpoint["id"], VLLM_KEY)
         kwargs = {"interval": 0.05, "boot_poll": 0.05}
         kwargs.update(manager_kwargs)
         ctx.lambda_mgr = LambdaManager(ctx, **kwargs)
@@ -70,9 +74,30 @@ class LambdaFakes:
         self.context = ctx
         return ctx
 
-    def endpoint(self, repo=REPO):
+    def restart(self, **manager_kwargs):
+        """The app quits and opens again: the current manager stops (it terminates nothing), its context closes, and a
+        new ctx() on the same data folder is returned. Its manager is not started."""
+        old = self.context
+        self.contexts.remove(old)
+        self._close_context(old)
+        return self.ctx(**manager_kwargs)
+
+    def stop_lambda(self):
+        """The fake Lambda API goes away: requests to it fail to connect until start_lambda()."""
+        self._lambda_server.shutdown()
+        self._lambda_server.server_close()
+        self._lambda_server = None
+
+    def start_lambda(self):
+        """The fake Lambda API comes back on its old port, with the state it had."""
+        port = int(self.lambda_base.rsplit(":", 1)[1].split("/")[0])
+        self._lambda_server, base = fake_lambda_api.serve(self.lambda_state, port)
+        assert base == self.lambda_base
+
+    def endpoint(self, repo=REPO, **overrides):
         """Runs the Hugging Face check on the fake Hub and creates the Lambda endpoint the way the route will (the
-        parser it picked, the largest context up to 32768); its vLLM key is set."""
+        parser it picked, the largest context up to 32768); overrides change config fields (another dtype
+        makes another endpoint of the same repository). Its vLLM key is set."""
         ctx = self.context
         min_context = ctx.probes.env()["longest_chars"] + CONTEXT_HEADROOM_TOKENS
         check = hf_check.check(repo, ctx.secrets.get("huggingface"), min_context=min_context)
@@ -88,6 +113,7 @@ class LambdaFakes:
                   "download_bytes": check["download_bytes"], "tensor_heads": check["attention_heads"],
                   "kv_bytes_per_token": check["kv_bytes_per_token"], "max_context": check["max_context"],
                   "token_needed": bool(check["private"] or check["gated"])}
+        config.update(overrides)
         endpoint = ctx.app.add_lambda_endpoint(config)
         ctx.secrets.set("endpoint:" + endpoint["id"], VLLM_KEY)
         return endpoint
@@ -141,21 +167,38 @@ class LambdaFakes:
         return self.edit_lambda(lambda s: dict(s["instances"]))
 
     # --- the end ----------------------------------------------------------------------------------------------
-    def close(self):
-        for ctx in reversed(self.contexts):
+    def _close_context(self, ctx):
+        try:
             if ctx.lambda_mgr is not None:
                 ctx.lambda_mgr.stop()
             # a probe still running loses its tunnel above and ends within moments; let it write before the store closes
+            self.wait(lambda: not any(ctx.app.probe_active(e["id"]) for e in ctx.app.endpoints()), timeout=20)
+        finally:
+            ctx.close()
+
+    def close(self):
+        """Every step runs even when one before it fails (a probe that never ends, a server already stopped), so the
+        variables and the pacing gaps never leak into later tests; the first failure is raised at the end."""
+        failures = []
+
+        def attempt(fn, *args):
             try:
-                self.wait(lambda: not any(ctx.app.probe_active(e["id"]) for e in ctx.app.endpoints()), timeout=20)
-            finally:
-                ctx.close()
+                fn(*args)
+            except BaseException as e:  # noqa: BLE001  re-raised below, after the rest has run
+                failures.append(e)
+
+        for ctx in reversed(self.contexts):
+            attempt(self._close_context, ctx)
+        self.contexts = []
         for server in (self._lambda_server, self._hf_server):
-            server.shutdown()
-            server.server_close()
+            if server is not None:
+                attempt(server.shutdown)
+                attempt(server.server_close)
         for name, value in self._env.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
         lambda_api.MIN_GAP, lambda_api.LAUNCH_GAP = self._gaps
+        if failures:
+            raise failures[0]

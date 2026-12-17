@@ -64,8 +64,8 @@ CREATE TABLE IF NOT EXISTS lambda_servings (
   image_family TEXT, driver TEXT, compat INTEGER, host_key TEXT, ip TEXT, local_port INTEGER,
   status TEXT NOT NULL, lambda_status TEXT, step INTEGER NOT NULL, steps TEXT NOT NULL, reason TEXT,
   launched_at TEXT, first_healthy TEXT, ended_at TEXT, end_reason TEXT, terminate_pending INTEGER NOT NULL DEFAULT 0,
-  last_seen_at TEXT, last_heartbeat_at TEXT, idle_since TEXT, probe_id TEXT, watchdog INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL);
+  last_seen_at TEXT, last_heartbeat_at TEXT, heartbeat_running INTEGER, idle_since TEXT, probe_id TEXT,
+  watchdog INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS lambda_servings_by_endpoint ON lambda_servings(endpoint_id, created_at);
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
@@ -91,8 +91,8 @@ SERVING_LIVE = tuple(s for s in SERVING_STATUSES if s != "ended")
 SERVING_FIELDS = ("purpose", "instance_id", "instance_type", "description", "gpu", "gpus", "region", "price_cents_per_hour",
                   "image_family", "driver", "compat", "host_key", "ip", "local_port", "status", "lambda_status", "step",
                   "steps", "reason", "launched_at", "first_healthy", "ended_at", "end_reason", "terminate_pending",
-                  "last_seen_at", "last_heartbeat_at", "idle_since", "probe_id", "watchdog")
-_SERVING_FLAGS = ("compat", "terminate_pending", "watchdog")
+                  "last_seen_at", "last_heartbeat_at", "heartbeat_running", "idle_since", "probe_id", "watchdog")
+_SERVING_FLAGS = ("compat", "terminate_pending", "watchdog", "heartbeat_running")
 SERVING_STEPS = 7
 
 LAMBDA_DEFAULTS = {"idle_minutes": 20, "quit_with_runs": "keep", "watchdog": True, "watchdog_hours": 12}
@@ -172,6 +172,9 @@ class AppStore:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
+        # heartbeat_running came after lambda_servings did: a table made before it gains the column
+        if "heartbeat_running" not in {r[1] for r in self.db.execute("PRAGMA table_info(lambda_servings)")}:
+            self.db.execute("ALTER TABLE lambda_servings ADD COLUMN heartbeat_running INTEGER")
         self.db.commit()
 
     def close(self):

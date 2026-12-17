@@ -4,13 +4,16 @@ Everything runs against tests/lambda_fakes.py: the fake Lambda API, the fake Hug
 fake vLLM behind its tunnel. Nothing reaches a network, a real ssh or an instance; ssh-keygen runs locally. The manager
 polls every 0.05 s and the fake instance boots in 0.2 s.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shlex
 import socket
 import tempfile
 import threading
+import time
 import unittest
 
 from klass_app import lambda_manager
@@ -116,6 +119,9 @@ class LaunchTest(ManagerTestBase):
         self.assertEqual(sv["lambda_status"], "active")
         self.assertEqual(sv["steps"][5]["detail"], {"model": REPO, "max_model_len": 32768, "version": "0.35.0",
                                                     "image_digest": DIGEST})
+        self.assertEqual(sv["steps"][2]["detail"], {"driver": "580.65.06", "gpus": 1, "gpu_name": "NVIDIA RTX A6000",
+                                                    "gpu_mem_mib": 49140, "compat": False})
+        self.assertEqual(sv["steps"][3]["detail"]["heartbeat"], True)
         # upload comes before gpu: the gpu step runs the helper the upload put there
         steps = [c["step"] for c in self.fakes.ssh_calls() if c["step"] != "progress"]
         self.assertEqual(steps, ["upload", "gpu", "tunnel", "pull", "watchdog_install", "heartbeat", "download",
@@ -421,6 +427,180 @@ class CheckTest(ManagerTestBase):
             self.mgr.view(self.serving(view["id"]))))
         self.assertEqual(got, {"bytes": 1234, "total": total})
         self.until(view["id"], "ready")
+
+
+class LaunchFailureTest(ManagerTestBase):
+    """The failures a launch can meet before vLLM runs, and what each leaves (R-P4-5 item 6)."""
+
+    def patch(self, obj, name, value):
+        old = getattr(obj, name)
+        setattr(obj, name, value)
+        self.addCleanup(setattr, obj, name, old)
+
+    def test_watchdog_off_keeps_the_lambda_key_off_the_instance(self):
+        self.ctx.app.set_lambda_settings({"watchdog": False})
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "ready")
+        self.assertEqual(self.fakes.step_calls("watchdog_install"), [])
+        self.assertEqual(self.fakes.step_calls("heartbeat"), [])
+        self.assertNotIn(sha(LAMBDA_KEY + "\n"), [c["stdin_sha256"] for c in self.fakes.ssh_calls()])
+        self.assertFalse(sv["watchdog"])
+        self.assertEqual(sv["steps"][3]["detail"]["watchdog"], False)
+        self.assertIsNone(sv["last_heartbeat_at"])
+
+    def test_a_failed_first_heartbeat_is_recorded(self):
+        self.fakes.set_step("heartbeat", code=1, err="disk full\n")
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "ready")
+        self.assertEqual(sv["steps"][3]["detail"]["heartbeat"], False)  # the monitor's heartbeats take over
+        self.assertTrue(sv["watchdog"])
+        self.assertIsNone(sv["last_heartbeat_at"])
+
+    def test_boot_stalls_at_the_limit(self):
+        self.patch(lambda_manager, "BOOT_LIMIT", 0.5)
+        self.fakes.edit_lambda(lambda s: s.update(boot_seconds=600))
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "stalled")
+        self.assertEqual((sv["reason"], sv["step"]), ("stalled", 2))
+        self.assertEqual(sv["steps"][1]["status"], "fail")
+        self.assertIn(("failed", ep["id"], "stalled"), self.events)
+        self.assertIn(sv["instance_id"], self.fakes.instances())  # it still bills: the user terminates it
+        self.assertTrue(self.mgr.view(sv)["billable"])
+
+    def test_gone_at_boot_is_not_billable(self):
+        self.fakes.edit_lambda(lambda s: s.update(boot_seconds=600))
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], **A6000)
+        sv = self.until(view["id"], "booting")
+        iid = self.fakes.wait(lambda: self.serving(view["id"])["instance_id"])
+        self.fakes.edit_lambda(lambda s: s["instances"][iid].update(forced_status="terminated"))
+        sv = self.until(view["id"], "failed")
+        self.assertEqual((sv["reason"], sv["step"], sv["lambda_status"]), ("gone", 2, "terminated"))
+        self.assertFalse(self.mgr.view(sv)["billable"])
+        self.assertIn(("failed", ep["id"], "gone"), self.events)
+
+    def test_a_boot_retry_gets_its_own_deadline(self):
+        self.patch(lambda_manager, "BOOT_LIMIT", 1.0)
+        self.fakes.edit_lambda(lambda s: s.update(boot_seconds=600))
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], **A6000)
+        self.until(view["id"], "booting")
+        self.fakes.edit_lambda(lambda s: s.update(key="fake-lambda-key-" + "9999"))  # the next poll is refused
+        sv = self.until(view["id"], "failed")
+        self.assertEqual((sv["reason"], sv["step"]), ("key_rejected", 2))
+        self.fakes.edit_lambda(lambda s: s.update(key=LAMBDA_KEY))
+        time.sleep(1.2)  # longer than BOOT_LIMIT since the launch
+        self.mgr.retry(sv["id"])
+        time.sleep(0.5)
+        self.assertEqual(self.serving(sv["id"])["status"], "booting")  # measured from the retry, not the launch
+        self.fakes.edit_lambda(lambda s: s.update(boot_seconds=0))
+        self.until(sv["id"], "ready")
+
+    def test_host_key_mismatch_at_step_three(self):
+        self.fakes.edit_ssh(lambda st: st.update(host_key_mismatch=True))
+        ep = self.fakes.endpoint()
+        started = time.monotonic()
+        sv = self.launch_to(ep, "failed")
+        self.assertLess(time.monotonic() - started, 10)  # at once: no waiting out SSH_WAIT
+        self.assertEqual((sv["reason"], sv["step"]), ("host_key_mismatch", 3))
+        self.assertEqual(self.fakes.step_calls("gpu"), [])
+
+    def test_remote_step_failures(self):
+        ep = self.fakes.endpoint()
+        for step, out, reason, n in (("pull", "", "pull_failed", 4), ("watchdog_install", "", "watchdog_failed", 4),
+                                     ("download", "token_cleared=1\n", "download_failed", 5)):
+            with self.subTest(step=step):
+                self.fakes.set_step(step, out=out, err="boom\n", code=1)
+                sv = self.launch_to(ep, "failed")
+                self.assertEqual((sv["reason"], sv["step"]), (reason, n))
+                self.assertEqual(sv["steps"][n - 1]["status"], "fail")
+                self.assertEqual(sv["steps"][n - 1]["detail"]["error"], "boom")
+                self.assertIn(("failed", ep["id"], reason), self.events)
+                self.fakes.clear_step(step)
+                self.assertTrue(self.mgr.abort(sv["id"]))
+
+    def test_a_private_repository_without_the_token_is_refused_before_billing(self):
+        self.fakes.set_vllm(model="test/private")
+        ep = self.fakes.endpoint("test/private")
+        self.ctx.secrets.set("huggingface", None)
+        seen = len(self.fakes.lambda_calls())
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.launch(ep["id"], **A6000)
+        self.assertEqual(str(cm.exception), "hf_token_missing")
+        self.assertEqual(len(self.fakes.lambda_calls()), seen)
+        self.assertEqual(self.ctx.app.servings(), [])
+
+    def test_an_unexpected_error_fails_the_step(self):
+        ep = self.fakes.endpoint()
+        real = self.ctx.app.update_serving
+        broke = []
+
+        def update_serving(serving_id, **fields):
+            steps = fields.get("steps")
+            if not broke and steps and steps[1]["status"] == "done" and "status" not in fields:
+                broke.append(True)
+                raise RuntimeError("disk I/O error")  # the write after step 2, outside the step's own handler
+            return real(serving_id, **fields)
+        self.ctx.app.update_serving = update_serving
+        logged = io.StringIO()
+        with contextlib.redirect_stderr(logged):  # the manager logs the trace: kept out of the test output
+            sv = self.launch_to(ep, "failed")
+        self.assertIn("disk I/O error", logged.getvalue())
+        self.assertEqual((sv["reason"], sv["step"]), ("error", 2))
+        self.assertIn(("failed", ep["id"], "error"), self.events)
+        self.mgr.retry(sv["id"])
+        self.until(sv["id"], "ready")
+
+
+class ShutdownTest(ManagerTestBase):
+    def test_a_launch_that_overlaps_stop_starts_nothing(self):
+        self.fakes.edit_lambda(lambda s: s["delays"].update({"/instance-types": 1.0}))
+        ep = self.fakes.endpoint()
+        result = []
+
+        def launch():
+            try:
+                result.append(self.mgr.launch(ep["id"], **A6000))
+            except ValueError as e:
+                result.append(str(e))
+        t = threading.Thread(target=launch)
+        t.start()
+        time.sleep(0.3)  # launch() is reading the instance types
+        self.mgr.stop()
+        t.join(10)
+        self.assertEqual(result, ["stopping"])
+        self.assertEqual(self.launches(), [])
+        self.assertEqual([s["status"] for s in self.ctx.app.servings()], ["ended"])
+        self.assertFalse(any(t.name.startswith("lambda-serving-") and t.is_alive() for t in threading.enumerate()))
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.launch(ep["id"], **A6000)
+        self.assertEqual(str(cm.exception), "stopping")
+
+    def test_retry_after_stop_is_refused(self):
+        self.fakes.set_step("vllm_start", code=1, err="boom\n")
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep, "failed")
+        self.mgr.stop()
+        with self.assertRaises(ValueError) as cm:
+            self.mgr.retry(sv["id"])
+        self.assertEqual(str(cm.exception), "stopping")
+        self.assertEqual(self.serving(sv["id"])["status"], "failed")
+
+    def test_stop_ends_the_ssh_children(self):
+        self.fakes.set_step("download", seconds=30)
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], **A6000)
+        self.until(view["id"], "downloading")
+        time.sleep(0.3)  # the download's ssh runs
+        started = time.monotonic()
+        self.mgr.stop()
+        self.assertLess(time.monotonic() - started, 4)
+        self.fakes.wait(lambda: not any(t.name == "lambda-download-" + view["id"] and t.is_alive()
+                                        for t in threading.enumerate()), timeout=3)
+        self.worker_gone(view["id"])
+        row = self.serving(view["id"])
+        self.assertEqual((row["status"], row["steps"][4]["status"]), ("downloading", "run"))  # nothing written after stop
+        self.assertIn(row["instance_id"], self.fakes.instances())
 
 
 class CostTest(unittest.TestCase):

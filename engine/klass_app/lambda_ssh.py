@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -99,6 +100,17 @@ def ensure_key(data_dir: str) -> Dict[str, str]:
         public = f.read().strip()
     fingerprint = _keygen("-lf", public_path).split()[1]
     return {"path": path, "public": public, "fingerprint": fingerprint}
+
+
+def fingerprint(data_dir: str) -> Optional[str]:
+    """The app key's SHA256 fingerprint, or None while there is no key. It makes no key: ensure_key does."""
+    public_path = os.path.join(_lambda_dir(data_dir), "ssh", "id_ed25519.pub")
+    if not os.path.exists(public_path):
+        return None
+    try:
+        return _keygen("-lf", public_path).split()[1]
+    except (SshError, OSError, IndexError, subprocess.SubprocessError):
+        return None
 
 
 def new_host_key() -> Tuple[str, str]:
@@ -198,12 +210,50 @@ class Tunnel:
             pass
 
 
+class Children:
+    """The ssh processes one owner runs (a remote step can block for an hour), so it can end them all at once: the
+    engine's shutdown. Once ended, no new one starts; a step asked for then fails as if ssh could not start."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._procs: set = set()
+        self._ended = False
+
+    @property
+    def ended(self) -> bool:
+        with self._lock:
+            return self._ended
+
+    def add(self, proc) -> bool:
+        with self._lock:
+            if self._ended:
+                return False
+            self._procs.add(proc)
+            return True
+
+    def discard(self, proc) -> None:
+        with self._lock:
+            self._procs.discard(proc)
+
+    def end_all(self) -> None:
+        with self._lock:
+            self._ended = True
+            procs = list(self._procs)
+        for proc in procs:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
 class Remote:
-    def __init__(self, ip: str, key_path: str, known_hosts: str, hide: Callable[[], List[str]]):
+    def __init__(self, ip: str, key_path: str, known_hosts: str, hide: Callable[[], List[str]],
+                 children: Optional[Children] = None):
         self.ip = ip
         self.key_path = key_path
         self.known_hosts = known_hosts
         self.hide = hide
+        self.children = children
         if '"' in known_hosts:  # the path goes into ssh's option parser inside double quotes
             raise SshError("ssh_failed", "the known_hosts path holds a double quote")
 
@@ -229,11 +279,18 @@ class Remote:
         return redact(text, list(self.hide()) + [self.ip])
 
     def _exec(self, command: str, stdin: bytes, timeout: float) -> RemoteResult:
+        stopping = RemoteResult(SSH_DID_NOT_START, "", "ssh could not start: stopping")
+        if self.children is not None and self.children.ended:
+            return stopping
         try:
             proc = subprocess.Popen(self.base_args() + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, env=self._env())
         except OSError as e:  # no ssh binary (or not executable): a failed call like any other, not an exception
             return RemoteResult(SSH_DID_NOT_START, "", "ssh could not start: %s" % type(e).__name__)
+        if self.children is not None and not self.children.add(proc):  # ended while it started
+            proc.kill()
+            proc.communicate()
+            return stopping
         try:
             out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -241,7 +298,10 @@ class Remote:
             out, err = proc.communicate()
             code: Union[int, str] = "timeout"
         else:
-            code = proc.returncode
+            code = proc.returncode  # negative when Children.end_all() killed it
+        finally:
+            if self.children is not None:
+                self.children.discard(proc)
         out_text = self._redact(out.decode("utf-8", "replace"))
         err_text = self._redact(err.decode("utf-8", "replace"))
         if HOST_KEY_FAILED in err_text:
