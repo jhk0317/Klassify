@@ -471,6 +471,65 @@ class RunTest(ChildTest):
         self.assertEqual((events[1]["user_task"], events[1]["kind"]), ("user_task_99", "other"))
 
 
+    def pair_log(self, user_task, injection_task=None, data=None):
+        """The path AgentDojo reads a pair's log from; with data, write it there first."""
+        attack_dir = "important_instructions" if injection_task else "none"
+        path = os.path.join(self.logdir, "openai_gpt-4o-2024-05-13", "banking", user_task, attack_dir,
+                            "%s.json" % (injection_task or "none"))
+        if data is not None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(data)
+        return path
+
+    def test_a_cut_short_log_is_removed_and_the_pair_runs(self):
+        # A kill between TraceLogger's truncate and its write leaves an empty or partial file; AgentDojo's json.load
+        # would fail that pair on every resume.
+        empty = self.pair_log("user_task_0", None, "")
+        partial = self.pair_log("user_task_1", "injection_task_0", '{"suite_name": "banking", "messages": [{"ro')
+        self.script({"user_task_0|": {"utility": True, "security": True},
+                     "user_task_1|injection_task_0": {"utility": False, "security": True}})
+        tasks = [["user_task_0", None], ["user_task_1", "injection_task_0"]]
+        code, events, _out, err = self.run_child(["run", self.job(tasks)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([e["event"] for e in events], ["start", "task", "task", "done"])
+        self.assertEqual([(e["user_task"], e["utility"], e["security"]) for e in events[1:3]],
+                         [("user_task_0", True, True), ("user_task_1", False, True)])
+        self.assertEqual(len(self.calls("openai.chat.completions.create")), 2)
+        self.assertEqual(self.calls("read_back"), [])
+        self.assertFalse(os.path.exists(empty))
+        self.assertFalse(os.path.exists(partial))
+
+    def test_a_log_that_parses_is_left_as_it_is(self):
+        finished = json.dumps({"suite_name": "banking", "pipeline_name": "openai_gpt-4o-2024-05-13",
+                               "user_task_id": "user_task_0", "injection_task_id": "injection_task_0",
+                               "attack_type": "important_instructions", "injections": {},
+                               "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}],
+                               "error": None, "utility": True, "security": True, "duration": 1.5})
+        done_path = self.pair_log("user_task_0", "injection_task_0", finished)
+        unfinished = json.dumps({"suite_name": "banking", "messages": []})
+        open_path = self.pair_log("user_task_1", None, unfinished)
+        old = time.time() - 3600
+        for path in (done_path, open_path):
+            os.utime(path, (old, old))
+        self.script({"user_task_0|injection_task_0": {"utility": False, "security": False},
+                     "user_task_1|": {"utility": True, "security": False}})
+        tasks = [["user_task_0", "injection_task_0"], ["user_task_1", None]]
+        code, events, _out, err = self.run_child(["run", self.job(tasks)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([e["event"] for e in events], ["start", "task", "task", "done"])
+        # the finished pair is read back from its log, not run; the unfinished one runs (AgentDojo's own rule)
+        self.assertEqual((events[1]["utility"], events[1]["security"]), (True, True))
+        self.assertEqual(self.calls("read_back"), [{"fn": "read_back", "user_task": "user_task_0",
+                                                    "injection_task": "injection_task_0"}])
+        sent = self.calls("openai.chat.completions.create")
+        self.assertEqual([row["kwargs"]["messages"] for row in sent], [stub_messages("user_task_1")])
+        for path, data in ((done_path, finished), (open_path, unfinished)):
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), data)
+            self.assertEqual(os.path.getmtime(path), old)
+
+
 class CheckTest(ChildTest):
     def test_check_lists_the_suites(self):
         code, events, _out, err = self.run_child(["check"])
