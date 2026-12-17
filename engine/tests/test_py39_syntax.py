@@ -1,4 +1,5 @@
-"""The engine promises Python 3.9+: every module under engine/bench and engine/klass_app must parse as 3.9.
+"""The engine promises Python 3.9+: every module under engine/bench, engine/klass_app, engine/agentdojo_runner and
+engine/tests must parse as 3.9.
 
 Replaces the vendored bench/tests/test_py39.py, which also reads the dashboard's server.py."""
 import ast
@@ -9,7 +10,7 @@ ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _sources():
-    for top in ("bench", "klass_app", "tests"):
+    for top in ("bench", "klass_app", "agentdojo_runner", "tests"):
         for root, dirs, files in os.walk(os.path.join(ENGINE, top)):
             dirs[:] = [d for d in dirs if d != "__pycache__"]
             for name in files:

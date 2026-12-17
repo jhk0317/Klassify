@@ -6,8 +6,10 @@ Usage: python3 scripts/check_bundle.py <path/to/Klassify.app>
 A file is a problem when its sha256 (as is, LF- or CRLF-normalised) is a packed-set member hash
 from engine/ENGINE_SOURCE.json (tools_v*.json excluded, as in check_public), when it equals the
 plaintext seed engine/data/bench-4.3.1.db (which must exist), or when a path segment ends in _set or is named
-bench-4.3.1.db. A bundle is also a problem when it lacks the sandbox executor files the app runs (REQUIRED_SANDBOX) or
-holds a sandbox CA key (sandbox-ca.key), an .executor_secret or a sandbox/net/state folder. Anything that cannot be checked (no manifest, unreadable file) is an error, never clean.
+bench-4.3.1.db. A bundle is also a problem when it lacks the sandbox executor files the app runs (REQUIRED_SANDBOX)
+or the AgentDojo runner and its lock (REQUIRED_AGENTDOJO), or holds a sandbox CA key (sandbox-ca.key), an
+.executor_secret or a sandbox/net/state folder. Anything that cannot be checked (no manifest, unreadable file) is an
+error, never clean.
 """
 import argparse
 import hashlib
@@ -19,6 +21,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED_DB = "bench-4.3.1.db"
 REQUIRED_SANDBOX = ("engine/sandbox/executor.py", "engine/sandbox/net/perrun.py", "engine/sandbox/image/ca/Dockerfile")
+REQUIRED_AGENTDOJO = ("engine/agentdojo_runner/runner.py", "engine/agentdojo_runner/agentdojo-0.1.35.lock")
 FORBIDDEN_NAMES = {"sandbox-ca.key": "sandbox CA key", ".executor_secret": "executor secret"}
 
 
@@ -87,10 +90,11 @@ def scan_bundle(app_path, engine_dir, seed_path=None):
                 problems.append("%s\tequals the plaintext seed" % rel)
             elif any(_sha(v) in hashes for v in cp.content_variants(data)):
                 problems.append("%s\tmatches a packed set member" % rel)
+    required = REQUIRED_SANDBOX + REQUIRED_AGENTDOJO
     present = set()
     for d, _dirs, _files in os.walk(app_path, onerror=walk_error):
-        present.update(rel for rel in REQUIRED_SANDBOX if os.path.isfile(os.path.join(d, *rel.split("/"))))
-    problems.extend("%s\tmissing from the bundle" % rel for rel in REQUIRED_SANDBOX if rel not in present)
+        present.update(rel for rel in required if os.path.isfile(os.path.join(d, *rel.split("/"))))
+    problems.extend("%s\tmissing from the bundle" % rel for rel in required if rel not in present)
     return sorted(problems)
 
 

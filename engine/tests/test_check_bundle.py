@@ -29,7 +29,8 @@ ZIP_REL = "bench/seed/v4.3.1/v4.3.1_set.zip"
 TOOLS_MEMBER = "bench/seed/v4.3.1/v4.3.1_set/data/tools_v4.3.1.json"
 
 
-REQUIRED = ("engine/sandbox/executor.py", "engine/sandbox/net/perrun.py", "engine/sandbox/image/ca/Dockerfile")
+REQUIRED = ("engine/sandbox/executor.py", "engine/sandbox/net/perrun.py", "engine/sandbox/image/ca/Dockerfile",
+            "engine/agentdojo_runner/runner.py", "engine/agentdojo_runner/agentdojo-0.1.35.lock")
 
 
 def manifest():
@@ -116,6 +117,18 @@ class CheckBundleTest(unittest.TestCase):
             self.assertEqual(len([p for p in found if "missing" in p and rel in p]), 1, (rel, found))
             self.put(rel, b"# vendored\n")
         self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), [])
+
+    def test_required_agentdojo_files(self):
+        self.assertEqual(cb.REQUIRED_AGENTDOJO,
+                         ("engine/agentdojo_runner/runner.py", "engine/agentdojo_runner/agentdojo-0.1.35.lock"))
+
+    def test_bundle_without_the_agentdojo_lock_is_rejected(self):
+        os.remove(os.path.join(self.res, "engine", "agentdojo_runner", "agentdojo-0.1.35.lock"))
+        self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed),
+                         ["engine/agentdojo_runner/agentdojo-0.1.35.lock\tmissing from the bundle"])
+        out = []
+        self.assertEqual(cb.main([self.app, "--seed", self.seed], out=out.append), 1)
+        self.assertIn("engine/agentdojo_runner/agentdojo-0.1.35.lock\tmissing from the bundle", out)
 
     def test_ca_key_is_a_problem(self):
         self.put("engine/sandbox/net/ca/sandbox-ca.key", b"-----BEGIN PRIVATE KEY-----\n")

@@ -1,0 +1,4 @@
+Metadata-Version: 2.1
+Name: agentdojo
+Version: 0.1.35
+Summary: A stand-in for engine tests, not the package.

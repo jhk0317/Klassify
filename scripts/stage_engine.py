@@ -2,7 +2,7 @@
 """Stage the engine's runtime files for the macOS app bundle.
 
 Copies klass_app/, bench/ (without tests/, seed/ and run_tests.sh), sandbox/ (without tests/; the vendored Docker
-executor and image sources), ENGINE_SOURCE.json and the
+executor and image sources), agentdojo_runner/ (the AgentDojo runner script and its lock), ENGINE_SOURCE.json and the
 packed seed (as data/bench-4.3.1.db.zip). Never copies __pycache__, *.pyc, engine/tests/ or
 run_bench_tests.py. The output directory is cleared first.
 """
@@ -39,6 +39,7 @@ def stage(engine_dir, out_dir, seed_zip):
     sources += [(r, os.path.join(engine_dir, *r.split("/"))) for r in _walk(engine_dir, "bench", SKIP_BENCH_TOP)]
     sources += [(r, os.path.join(engine_dir, *r.split("/"))) for r in _walk(engine_dir, "sandbox", SKIP_SANDBOX_TOP)
                 if not r.startswith(SKIP_SANDBOX_PREFIXES)]
+    sources += [(r, os.path.join(engine_dir, *r.split("/"))) for r in _walk(engine_dir, "agentdojo_runner")]
     sources.append(("ENGINE_SOURCE.json", os.path.join(engine_dir, "ENGINE_SOURCE.json")))
     sources.append((SEED_NAME, seed_zip))
     for _rel, src in sources:

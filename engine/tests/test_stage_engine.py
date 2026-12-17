@@ -73,6 +73,23 @@ class StageEngineTest(unittest.TestCase):
         self.assertEqual([r for r in rels if "sandbox-ca.key" in r or "net/state" in r or ".executor_secret" in r
                           or r.startswith("sandbox/tests")], [])
 
+    def test_stages_the_agentdojo_runner_without_caches(self):
+        with tempfile.TemporaryDirectory() as eng:
+            shutil.copytree(ENGINE, eng, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "data"))
+            cache = os.path.join(eng, "agentdojo_runner", "__pycache__", "runner.cpython-312.pyc")
+            os.makedirs(os.path.dirname(cache))
+            with open(cache, "wb") as f:
+                f.write(b"pyc")
+            rels = se.stage(eng, self.out, self.seed_zip)
+        for want in ("agentdojo_runner/runner.py", "agentdojo_runner/agentdojo-0.1.35.lock"):
+            self.assertIn(want, rels)
+            self.assertTrue(os.path.isfile(os.path.join(self.out, *want.split("/"))), want)
+        self.assertEqual([r for r in rels if r.startswith("agentdojo_runner/") and "__pycache__" in r], [])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "agentdojo_runner", "__pycache__")))
+        with open(os.path.join(ENGINE, "agentdojo_runner", "agentdojo-0.1.35.lock"), "rb") as a, \
+                open(os.path.join(self.out, "agentdojo_runner", "agentdojo-0.1.35.lock"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
     def test_clears_the_output_first(self):
         os.makedirs(self.out)
         with open(os.path.join(self.out, "junk.txt"), "w") as f:
