@@ -295,6 +295,38 @@ class IdleTest(MonitorTestBase):
         self.assertFalse(self.mgr.status()["billing"]["kept_for_paused"])
 
 
+    def lose_reach(self, held):
+        """A ready serving (idle_minutes 10, frozen clock) that ssh can no longer reach (port 22 blocked) while
+        Lambda still says active: it stays lost. held: a paused batch holds it."""
+        t0 = self.clock.freeze()
+        self.ctx.app.set_lambda_settings({"idle_minutes": 10})
+        ep = self.fakes.endpoint()
+        if held:
+            self.busy.add(ep["id"])
+            self.paused.add(ep["id"])
+        self.mgr.start()
+        sv = self.launch_to(ep)
+        self.fakes.edit_ssh(lambda st: st.update(drop_tunnels=True, connect_fail=True))
+        self.until(sv["id"], "lost", timeout=5)
+        return t0, sv
+
+    def test_a_lost_serving_that_nothing_uses_ends_idle(self):  # R-P4-9
+        t0, sv = self.lose_reach(held=False)
+        self.clock.advance(600)
+        row = self.until(sv["id"], "ended", timeout=5)
+        self.assertEqual(row["end_reason"], "idle")
+        self.assertNotIn(sv["instance_id"], self.fakes.instances())
+
+    def test_a_lost_serving_a_paused_batch_holds_is_kept(self):  # R-P4-9: in_use() still keeps it
+        t0, sv = self.lose_reach(held=True)
+        self.clock.advance(86400)
+        self.ticked(sv["id"], t0 + 86400)
+        row = self.serving(sv["id"])
+        self.assertEqual((row["status"], row["idle_since"]), ("lost", None))
+        self.assertIn(sv["instance_id"], self.fakes.instances())
+        self.assertTrue(self.mgr.view(row)["kept_for_paused"])
+
+
 class QuitTest(MonitorTestBase):
     def test_quit_plan_branches(self):
         self.assertEqual(self.mgr.quit_plan()["action"], "none")
@@ -314,6 +346,23 @@ class QuitTest(MonitorTestBase):
         self.assertEqual((plan["action"], plan["watchdog"]), ("ask", False))
         self.assertTrue(self.mgr.terminate(sv["id"], reason="user"))
         self.assertEqual(self.mgr.quit_plan()["action"], "none")
+
+    def test_quit_plan_counts_a_launch_in_flight(self):
+        # quit() ends a step-1 launch whose request is out; quit_plan() must see it too, or the app closes without
+        # calling quit() and the instance that request makes bills with no watchdog
+        self.fakes.edit_lambda(lambda s: s["delays"].update({"/instance-operations/launch": 2.0}))
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], purpose="batch", **A6000)
+        self.fakes.wait(lambda: any(c["path"] == "/ssh-keys" and c["method"] == "POST" for c in self.fakes.lambda_calls()))
+        time.sleep(0.3)  # the launch request is in flight
+        self.assertIsNone(self.serving(view["id"])["instance_id"])
+        plan = self.mgr.quit_plan()
+        self.assertEqual((plan["action"], plan["count"], plan["gpu"], plan["cents_per_hour"]), ("terminate", 1, "A6000", 109))
+        self.assertEqual(self.mgr.quit("terminate"), {"ok": True})
+        row = self.serving(view["id"])
+        self.assertEqual((row["status"], row["end_reason"]), ("ended", "quit"))
+        self.assertIsNotNone(row["instance_id"])
+        self.assertEqual(self.fakes.instances(), {})
 
     def test_quit_keep_terminates_idle_and_keeps_in_use(self):
         kept_ep, idle_ep = self.fakes.endpoint(), self.fakes.endpoint(dtype="float16")

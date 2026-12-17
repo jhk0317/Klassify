@@ -23,7 +23,7 @@ become orphan notices. Then a tick every `interval` s, per live serving:
     and a reconnect starts (§8.5: the Lambda status, ssh with the pinned host key, one vllm_restart when /health fails
     while ssh works, and then the server must be the recorded one: model, max_model_len, version and image digest)
   - every STATUS_EVERY: the Lambda status; an instance gone ends the serving and fires on_lost "gone"
-  - the idle rule: ready, failed or stalled and not in_use() for idle_minutes terminates it
+  - the idle rule: ready, failed, stalled or lost and not in_use() for idle_minutes terminates it
   - with the watchdog on (ready or failed): a heartbeat every HEARTBEAT_EVERY and whenever in_use() flips
   - last_seen_at, which the next start compares with its clock (the kept_while_closed notice)
 status() reports what the monitor last saw: it never calls Lambda or ssh (pre-flight F28).
@@ -95,7 +95,8 @@ STATUS_EVERY = 60.0  # seconds between two Lambda status reads of one serving
 HEARTBEAT_EVERY = 300.0  # seconds between two watchdog heartbeats while nothing changes
 QUIT_WAIT = 10.0  # quit() and the sleep's terminates finish within this
 SLEEP_HOLD = 120.0  # after a suspend, reconnects wait for the resume at most this long (a wake whose signal was missed)
-IDLE_STATES = ("ready", "failed", "stalled")  # the idle rule ends these when nothing uses them
+IDLE_STATES = ("ready", "failed", "stalled", "lost")  # the idle rule ends these when nothing uses them (R-P4-9: a lost
+#                                                       one too, e.g. ssh blocked while Lambda says active)
 BEAT_STATES = ("ready", "failed")  # with the watchdog on, these get heartbeats (a failed one past step 4 has it too)
 TELL_ON_END = ("user", "stopped", "quit", "gone")  # end reasons that fire on_lost "gone" (F6): a batch relaunches only
 #                                                   when the user resumes it; idle and sleep ends had no batch to tell
@@ -953,7 +954,7 @@ class LambdaManager:
         elif status == "lost" and not working:
             self._start_reconnect(live)
         use = None
-        if status in IDLE_STATES and not working:
+        if status in IDLE_STATES and (not working or status == "lost"):  # a reconnect running does not hold it
             use = self.in_use(live.endpoint_id)
             since = _epoch(live.idle_since)
             if use:
@@ -1020,7 +1021,7 @@ class LambdaManager:
             live.fails, live.restarted = 0, False
         if tunnel is not None:
             tunnel.close()
-        self._save(live, status="lost", idle_since=None)
+        self._save(live, status="lost")  # the idle clock carries on (R-P4-9)
         self._fire("lost", live.endpoint_id, "paused")
         if reconnect:
             self._start_reconnect(live)
@@ -1122,7 +1123,7 @@ class LambdaManager:
             if live.cancel.is_set():
                 raise _Cancelled()
             live.status = "ready"
-        self._put(live, status="ready", reason=None, idle_since=None)
+        self._put(live, status="ready", reason=None)  # idle_since carries on (a reattach cleared it already)
         with self._lock:
             live.fails, live.restarted, live.beat_at = 0, False, None  # a heartbeat goes out on the next tick
         self._apply_to(live, self.ctx.app.lambda_settings(), beat=False)  # the watchdog as the settings say now
@@ -1236,11 +1237,14 @@ class LambdaManager:
     # --- quit, sleep and settings ---------------------------------------------------------------------------------
     def quit_plan(self) -> dict:
         """What closing the app does (design §8.2): none (nothing bills), terminate (nothing in use, or the setting says
-        so), or ask (in use, and the setting keeps it). The money and GPU are those of what would be kept when asking,
-        else of everything billing."""
+        so), or ask (in use, and the setting keeps it). It looks at what quit() would: everything _billing_lives()
+        gives, a launch request still in flight included. The money and GPU are those of what would be kept when
+        asking, else of everything billing."""
         settings = self.ctx.app.lambda_settings()
-        billed = [r for r in self.ctx.app.servings(live=True) if _billable(r)]
-        used = [r for r in billed if self.in_use(r["endpoint_id"])]
+        rows = {r["id"]: r for r in self.ctx.app.servings(live=True)}
+        pairs = [(live, rows[live.id]) for live in self._billing_lives() if live.id in rows]
+        billed = [row for _, row in pairs]
+        used = [row for live, row in pairs if not live.ending and self.in_use(live.endpoint_id)]
         if not billed:
             action, shown = "none", []
         elif used and settings["quit_with_runs"] == "keep":
