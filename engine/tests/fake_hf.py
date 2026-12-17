@@ -20,7 +20,7 @@ _PLAIN = "{% for m in messages %}{{ m.content }}{% endfor %}"
 
 def _repo(sha, layers, kv_heads, head_dim, heads, weights, *, model_type="qwen2", template=_TOOL_QWEN, context=32768,
           files=None, params=None, extra_config=None, gated=False, token=None, jinja=False, generation=None,
-          license="apache-2.0", hidden=None):
+          license="apache-2.0", hidden=None, no_config=False, config_status=None):
     config = {"architectures": ["Fake"], "model_type": model_type, "max_position_embeddings": context,
               "num_hidden_layers": layers, "num_key_value_heads": kv_heads, "num_attention_heads": heads,
               "head_dim": head_dim, "hidden_size": hidden or heads * head_dim}
@@ -35,7 +35,8 @@ def _repo(sha, layers, kv_heads, head_dim, heads, weights, *, model_type="qwen2"
             files["chat_template.jinja"] = len(template or "")
     return {"sha": sha, "config": config, "template": template, "jinja": jinja, "files": files,
             "params": params if params is not None else {"BF16": weights // 2}, "gated": gated, "token": token,
-            "license": license, "generation": generation}
+            "license": license, "generation": generation, "no_config": no_config,
+            "config_status": config_status}
 
 
 FIXTURES = {
@@ -66,6 +67,11 @@ FIXTURES = {
     "test/awq": _repo("5555555555555555555555555555555555555555", 12, 2, 64, 8, 400000000,
                       extra_config={"quantization_config": {"quant_method": "awq"}},
                       params={"I32": 50000000, "F16": 100000000}),
+    "test/adapter-only": _repo("7777777777777777777777777777777777777777", 12, 2, 64, 8, 400000000,
+                               files={"adapter_model.safetensors": 400000000, "adapter_config.json": 300},
+                               no_config=True),
+    "test/config-500": _repo("8888888888888888888888888888888888888888", 12, 2, 64, 8, 400000000,
+                             config_status=500),
     "test/mixed-files": _repo("6666666666666666666666666666666666666666", 12, 2, 64, 8, 400000000,
                               files={"model.safetensors": 400000000, "pytorch_model.bin": 800000000,
                                      "original/consolidated.pth": 800000000, "config.json": 700}),
@@ -130,6 +136,10 @@ def make_handler(state_path):
                 if fix["token"] and token != fix["token"]:
                     return self._send(401 if token else 403, {"error": "Access denied"})
                 if name == "config.json":
+                    if fix["config_status"]:
+                        return self._send(fix["config_status"], {"error": "Server error"})
+                    if fix["no_config"]:
+                        return self._send(404, {"error": "Entry not found"})
                     return self._send(200, fix["config"])
                 if name == "chat_template.jinja" and fix["jinja"]:
                     return self._send(200, None, (fix["template"] or "").encode("utf-8"))

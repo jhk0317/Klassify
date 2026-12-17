@@ -197,7 +197,9 @@ def check(repo: str, token: Optional[str], *, min_context: int) -> dict:
             blocks.append("gated_license")
         return result
     if status == 404:
-        raise CheckError("unreachable", "config.json을 읽을 수 없습니다.")
+        # No config.json at this revision (an adapter-only repository): vLLM can never serve it, so it is a block.
+        blocks.append("no_config")
+        return result
     if status != 200:
         raise CheckError("unreachable", "Hugging Face가 응답하지 않습니다.")
     config = _json(raw)

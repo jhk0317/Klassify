@@ -166,6 +166,17 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(codes("test/private", TOKEN), [])
         self.assertEqual(codes("meta-llama/Llama-3.1-8B-Instruct", TOKEN), [])
 
+    def test_no_config_is_a_block_not_an_error(self):
+        r = check("test/adapter-only", None, min_context=1000)
+        self.assertEqual(r["blocks"], ["no_config"])
+        for k in ("max_context", "layers", "kv_heads", "head_dim", "attention_heads", "kv_bytes_per_token"):
+            self.assertIsNone(r[k])
+
+    def test_config_5xx_stays_unreachable(self):
+        with self.assertRaises(CheckError) as cm:
+            check("test/config-500", None, min_context=1000)
+        self.assertEqual(cm.exception.code, "unreachable")
+
     def test_not_found_and_unreachable(self):
         with self.assertRaises(CheckError) as cm:
             check("test/nope", None, min_context=1)
