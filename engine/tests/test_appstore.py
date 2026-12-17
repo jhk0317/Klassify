@@ -120,7 +120,7 @@ LAMBDA_CONFIG = {
     "image_digest": "sha256:" + "6" * 64, "dtype": "bfloat16", "max_model_len": 8192, "max_model_len_reduced": 0,
     "gpu_memory_utilization": 0.9, "tool_call_parser": "hermes", "parser_auto": True, "reasoning_parser": None,
     "generation_config": {"temperature": 0.7}, "quantization": None, "weights_bytes": 3_000_000_000,
-    "download_bytes": 3_100_000_000, "tensor_heads": 12, "kv_bytes_per_token": 28_672, "max_context": 32768,
+    "download_bytes": 3_100_000_000, "tensor_heads": 12, "kv_bytes_per_token": 28_672, "kv_heads": 2, "max_context": 32768,
     "token_needed": False,
 }
 
@@ -172,6 +172,23 @@ class LambdaStoreTest(unittest.TestCase):
             self.assertEqual(s.lambda_settings()["idle_minutes"], 20)
             self.assertEqual(s.servings(), [])
             self.assertEqual(len(s.endpoints()), 1)
+        finally:
+            s.close()
+
+    def test_endpoint_table_without_kv_heads_gains_the_column(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="klass-app-"), "app.db")
+        old = sqlite3.connect(path)
+        before = SCHEMA.replace(" kv_heads INTEGER,", "")
+        self.assertNotEqual(before, SCHEMA)  # the schema names the column
+        old.executescript(before)
+        self.assertNotIn("kv_heads", {r[1] for r in old.execute("PRAGMA table_info(lambda_endpoints)")})
+        old.commit()
+        old.close()
+        s = AppStore(path)
+        try:
+            self.assertIn("kv_heads", {r[1] for r in s.db.execute("PRAGMA table_info(lambda_endpoints)")})
+            self.assertIsNone(s.add_lambda_endpoint({k: v for k, v in LAMBDA_CONFIG.items() if k != "kv_heads"})["lambda"]["kv_heads"])
+            self.assertEqual(s.add_lambda_endpoint(dict(LAMBDA_CONFIG, tool_call_parser="x"))["lambda"]["kv_heads"], 2)
         finally:
             s.close()
 

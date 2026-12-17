@@ -430,6 +430,39 @@ class PayloadTest(RoutesBase):
         self.assertEqual(self.call("DELETE", "/v1/endpoints/" + ep["id"])[0], 204)
 
 
+class StoredShapeTest(RoutesBase):
+    """The GPU table of a stored endpoint (F13) judges a split of the heads as the check does (R-P4-10)."""
+
+    def table(self, query):
+        status, got = self.call("GET", "/v1/lambda/types?" + query)
+        self.assertEqual(status, 200, got)
+        return {t["name"]: (t["fit"], t["why"]) for t in got["types"]}
+
+    def test_stored_endpoint_splits_heads_like_the_check(self):
+        check = self.check()
+        self.mgr.checks[REPO] = dict(check, attention_heads=40, kv_heads=10)  # a Phi-3-medium shape
+        ep = self.fakes.endpoint(tensor_heads=40, kv_heads=10)
+        by_check = self.table("repo=%s&max_model_len=32768" % quote(REPO))
+        by_row = self.table("endpoint_id=" + ep["id"])
+        self.assertEqual(by_check["gpu_8x_a100"], ("no", "heads_split"))
+        self.assertEqual(by_row["gpu_8x_a100"], ("no", "heads_split"))
+        self.assertEqual(by_row, by_check)
+
+    def test_stored_endpoint_without_kv_heads_cannot_judge_a_split(self):
+        ep = self.fakes.endpoint(kv_heads=None)
+        self.assertIsNone(ep["lambda"]["kv_heads"])
+        table = self.table("endpoint_id=" + ep["id"])
+        self.assertEqual(table["gpu_8x_a100"], ("no", "unknown_shape"))
+        self.assertEqual(table["gpu_1x_a6000"], ("fits", None))
+        self.assertEqual(table["gpu_1x_rtx6000"], ("no", "no_bf16"))
+
+    def test_the_endpoint_route_stores_the_checks_kv_heads(self):
+        check = self.check()
+        ep = self.make_endpoint()
+        self.assertEqual(ep["lambda"]["kv_heads"], check["kv_heads"])
+        self.assertIsNotNone(check["kv_heads"])
+
+
 class WiringTest(RoutesBase):
     def test_build_context_makes_the_manager(self):
         from klass_app.lambda_manager import LambdaManager

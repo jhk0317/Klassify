@@ -111,7 +111,7 @@ class LambdaFakes:
                   "generation_config": {"mode": "auto", "defaults": check["generation_defaults"]},
                   "quantization": check["quantization"], "weights_bytes": check["weights_bytes"],
                   "download_bytes": check["download_bytes"], "tensor_heads": check["attention_heads"],
-                  "kv_bytes_per_token": check["kv_bytes_per_token"], "max_context": check["max_context"],
+                  "kv_bytes_per_token": check["kv_bytes_per_token"], "kv_heads": check["kv_heads"], "max_context": check["max_context"],
                   "token_needed": bool(check["private"] or check["gated"])}
         config.update(overrides)
         endpoint = ctx.app.add_lambda_endpoint(config)

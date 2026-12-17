@@ -291,6 +291,9 @@ def fit(model: dict, gpu: dict, *, context: int) -> dict:
         out["why"] = "no_bf16"
         return out
     heads, kv_heads, n = model.get("attention_heads"), model.get("kv_heads"), gpu["gpus"]
+    if n > 1 and "kv_heads" in model and kv_heads is None:  # a stored endpoint from before kv_heads: the split is unknown
+        out["why"] = "unknown_shape"
+        return out
     if n > 1 and ((heads and heads % n) or (kv_heads and kv_heads % n and n % kv_heads)):
         out["why"] = "heads_split"
         return out

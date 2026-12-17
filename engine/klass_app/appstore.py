@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS lambda_endpoints (
   max_model_len_reduced INTEGER NOT NULL, gpu_memory_utilization REAL NOT NULL, tool_call_parser TEXT,
   parser_auto INTEGER NOT NULL, reasoning_parser TEXT, generation_config TEXT NOT NULL, quantization TEXT,
   weights_bytes INTEGER NOT NULL, download_bytes INTEGER NOT NULL, tensor_heads INTEGER NOT NULL,
-  kv_bytes_per_token INTEGER NOT NULL, max_context INTEGER NOT NULL, token_needed INTEGER NOT NULL,
+  kv_bytes_per_token INTEGER NOT NULL, kv_heads INTEGER, max_context INTEGER NOT NULL, token_needed INTEGER NOT NULL,
   created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lambda_servings (
   id TEXT PRIMARY KEY, endpoint_id TEXT NOT NULL, purpose TEXT NOT NULL, instance_id TEXT, instance_type TEXT NOT NULL,
@@ -81,7 +81,7 @@ LAMBDA_SCHEME = "lambda://"
 CONFIG_KEY_FIELDS = ("repo", "revision", "vllm_version", "tool_call_parser", "reasoning_parser", "dtype", "max_model_len")
 LAMBDA_COLUMNS = ("repo", "revision", "vllm_version", "image_digest", "dtype", "max_model_len", "max_model_len_reduced",
                   "gpu_memory_utilization", "tool_call_parser", "parser_auto", "reasoning_parser", "generation_config",
-                  "quantization", "weights_bytes", "download_bytes", "tensor_heads", "kv_bytes_per_token", "max_context",
+                  "quantization", "weights_bytes", "download_bytes", "tensor_heads", "kv_bytes_per_token", "kv_heads", "max_context",
                   "token_needed")
 _LAMBDA_FLAGS = ("parser_auto", "token_needed")
 
@@ -175,6 +175,9 @@ class AppStore:
         # heartbeat_running came after lambda_servings did: a table made before it gains the column
         if "heartbeat_running" not in {r[1] for r in self.db.execute("PRAGMA table_info(lambda_servings)")}:
             self.db.execute("ALTER TABLE lambda_servings ADD COLUMN heartbeat_running INTEGER")
+        # kv_heads came after lambda_endpoints did (R-P4-10): a table made before it gains the column, empty
+        if "kv_heads" not in {r[1] for r in self.db.execute("PRAGMA table_info(lambda_endpoints)")}:
+            self.db.execute("ALTER TABLE lambda_endpoints ADD COLUMN kv_heads INTEGER")
         self.db.commit()
 
     def close(self):
@@ -478,7 +481,7 @@ class AppStore:
                 return self._lambda_endpoint_row(row["endpoint_id"])
             ep = {"id": _id("ep_"), "label": "%s (Lambda)" % config["repo"], "call_method": "openai_compatible",
                   "base_url": LAMBDA_SCHEME + key, "model": config["repo"], "created_at": _now()}
-            values = {k: config[k] for k in LAMBDA_COLUMNS}
+            values = {k: config.get(k) if k == "kv_heads" else config[k] for k in LAMBDA_COLUMNS}  # kv_heads: nullable
             values["generation_config"] = json.dumps(config["generation_config"], sort_keys=True)
             for k in _LAMBDA_FLAGS:
                 values[k] = int(bool(values[k]))

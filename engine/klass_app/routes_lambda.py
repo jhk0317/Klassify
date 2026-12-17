@@ -117,7 +117,7 @@ def post_check(ctx, params, query, body):
 def _model(config):
     """What hf_check.fit reads, from a stored endpoint row."""
     return {"weights_bytes": config["weights_bytes"], "kv_bytes_per_token": config["kv_bytes_per_token"],
-            "attention_heads": config["tensor_heads"]}
+            "attention_heads": config["tensor_heads"], "kv_heads": config["kv_heads"]}
 
 
 @ROUTER.route("GET", "/v1/lambda/types")
@@ -176,7 +176,7 @@ def post_endpoint(ctx, params, query, body):
               "generation_config": {"mode": "auto", "defaults": check["generation_defaults"]},
               "quantization": check["quantization"], "weights_bytes": check["weights_bytes"],
               "download_bytes": check["download_bytes"], "tensor_heads": check["attention_heads"],
-              "kv_bytes_per_token": check["kv_bytes_per_token"], "max_context": check["max_context"],
+              "kv_bytes_per_token": check["kv_bytes_per_token"], "kv_heads": check["kv_heads"], "max_context": check["max_context"],
               "token_needed": bool(check["private"] or check["gated"])}
     return 201, ctx.app.add_lambda_endpoint(config)
 
