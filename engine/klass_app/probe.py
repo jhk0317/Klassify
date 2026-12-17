@@ -232,7 +232,7 @@ def _result(n, key, status, seconds=0.0, attempts=0, fail=None):
             "seconds": round(seconds, 3)}
 
 
-def run_probe(make_provider, env, *, context_length=None, on_progress=None):
+def run_probe(make_provider, env, *, context_length=None, on_progress=None, quick=False):
     run = _Run(make_provider, env)
     checks, warnings = {}, []
     progress = (lambda: on_progress(sorted(checks.values(), key=lambda c: c["n"]))) if on_progress else (lambda: None)
@@ -284,7 +284,7 @@ def run_probe(make_provider, env, *, context_length=None, on_progress=None):
 
     # 3–7, three times each; 8 continues the first attempt of 3
     conversation = None
-    for key in ("single_call", "nested_object", "one_of", "korean_text", "many_calls"):
+    for key in (("single_call",) if quick else ("single_call", "nested_object", "one_of", "korean_text", "many_calls")):
         case = BY_KEY[key]
         if case["n"] in checks:
             continue
@@ -305,6 +305,9 @@ def run_probe(make_provider, env, *, context_length=None, on_progress=None):
         if failure is None and len(set(raws)) > 1:
             warnings.append({"code": "nondeterministic", "detail": case["key"]})
         done(_result(case["n"], key, "fail" if failure else "pass", time.monotonic() - t0, attempts, failure))
+
+    if quick:  # a server started again: only that it answers, accepts the request and makes one native call
+        skip_rest(3)
 
     if 8 not in checks:
         case, t0 = BY_KEY["continue_after_result"], time.monotonic()
@@ -337,5 +340,18 @@ def run_probe(make_provider, env, *, context_length=None, on_progress=None):
         warnings.append({"code": "not_sent", "detail": json.dumps(not_sent)})
     ordered = sorted(checks.values(), key=lambda c: c["n"])
     passed = sum(c["status"] == "pass" for c in ordered)
-    return {"version": PROBE_VERSION, "ok": passed == len(CASES), "passed": passed, "total": len(CASES),
-            "checks": ordered, "warnings": warnings, "not_sent": not_sent}
+    median = round(statistics.median(run.times), 2) if run.times else None
+    ok = all(c["status"] == "pass" for c in ordered if c["n"] <= 3) if quick else passed == len(CASES)
+    result = {"version": PROBE_VERSION, "ok": ok, "passed": passed, "total": len(CASES),
+              "checks": ordered, "warnings": warnings, "not_sent": not_sent, "median_seconds": median}
+    if quick:
+        result["quick"] = True
+    return result
+
+
+def quick_regressions(quick, full):
+    """The numbers among 1-3 that fail in a quick result and passed in the full one (all that failed, without a full one)."""
+    def numbers(result, status):
+        return {c["n"] for c in result["checks"] if c["n"] <= 3 and c["status"] == status}
+    passed_before = numbers(full, "pass") if full else None
+    return sorted(n for n in numbers(quick, "fail") if passed_before is None or n in passed_before)
