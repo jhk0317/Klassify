@@ -553,6 +553,65 @@ class LambdaManager:
             raise ValueError("stopping" if self._stopped else "not_failed")
         return self.view(self.ctx.app.serving(serving_id))
 
+    def demand(self, endpoint_id: str) -> Tuple[str, Optional[str]]:
+        """What a batch (or an AgentDojo job) that needs the endpoint gets, as (state, reason):
+          ("ready", None)          current() answers
+          ("preparing", None)      a serving is live and on its way: being made, reattaching, reconnecting, a ready one
+                                   whose tunnel the monitor has not found dead yet, or a failed one now retried from its
+                                   failed step; or, with none live, one launched now with purpose "batch" on the last
+                                   serving's GPU type, in its region, else in any region with stock (design §15.3)
+          ("needs_gpu", "no_capacity")  that type has no stock anywhere, or the endpoint never had a serving: the user
+                                   picks a GPU (the GPU table)
+          ("failed", code)         a stalled serving ("stalled": it must be ended first), or Lambda or the launch refused
+        Never call it while holding ctx.app.lock or ctx.batches.cv: it may call Lambda and write serving rows."""
+        if self.current(endpoint_id) is not None:
+            return "ready", None
+        with self._lock:
+            if self._stopped:
+                return "failed", "stopping"
+            present = endpoint_id in self._by_endpoint
+            sid = self._by_endpoint.get(endpoint_id)
+            live = self._live.get(sid) if sid else None
+            status = live.status if live is not None else None
+            idle = live is not None and not live.working and not live.ending
+        if present:
+            if status == "stalled":
+                return "failed", "stalled"
+            if status == "failed" and idle:
+                try:
+                    self.retry(live.id)
+                except LookupError:
+                    return "failed", "gone"  # it ended meanwhile
+                except ValueError as e:
+                    if str(e) != "not_failed":  # not_failed: another retry, or its end, took it first
+                        return "failed", str(e)
+            return "preparing", None
+        return self._launch_again(endpoint_id)
+
+    def _launch_again(self, endpoint_id: str) -> Tuple[str, Optional[str]]:
+        rows = self.ctx.app.servings(endpoint_id)
+        if not rows:
+            return "needs_gpu", "no_capacity"
+        last = rows[-1]
+        try:
+            types, _ = self.instance_types(fresh=True)
+        except ValueError as e:
+            return "failed", str(e)
+        kind = next((t for t in types if t.get("name") == last["instance_type"]), None)
+        regions = (kind or {}).get("regions") or []
+        if not regions:
+            return "needs_gpu", "no_capacity"
+        region = last["region"] if last["region"] in regions else regions[0]
+        try:
+            self.launch(endpoint_id, instance_type=last["instance_type"], region=region, purpose="batch")
+        except LookupError:
+            return "failed", "endpoint_not_found"
+        except ValueError as e:
+            if str(e) == "serving_live":  # another demand launched it first
+                return "preparing", None
+            return "failed", str(e)
+        return "preparing", None
+
     def _run_from(self, live: _Live, first: int, steps: Optional[list] = None) -> bool:
         """Start live's worker at step `first`; the caller has set live.working. False, with working cleared, when the
         serving began ending or the engine began stopping meanwhile (a row that already says the step runs is resumed

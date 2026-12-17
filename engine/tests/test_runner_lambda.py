@@ -1,0 +1,491 @@
+"""Batches with a Lambda endpoint (phase 4, Task 11): the GPU server is launched when the batch's turn comes and the batch
+is held while it is prepared; a lost tunnel or a gone instance pauses it without storing the runs it cut off; after a
+restart it goes on on the same server; and each serving it ran on is recorded in its spec.
+
+A real engine with its workers runs against tests/lambda_fakes.py (the fake Lambda API, the fake Hugging Face Hub and the
+fake ssh with the fake vLLM behind its tunnels), with the fake OpenAI server for the API models and the judge. Nothing
+reaches a network or an instance. The endpoint has one ended serving from its connect launch (gpu_1x_a6000 in us-west-1),
+as a real one always has (pre-flight F7). A run whose endpoint was unavailable waits 0.2 s instead of 30, a request the
+server turned away is sent again after 0.2 s instead of 5, and the Lambda status is read every 0.2 s.
+"""
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+
+from bench import batch as bench_batch
+from bench.batch import EndpointUnavailable
+from bench.harness import ProviderError
+from klass_app import lambda_manager, runner, runview
+from klass_app.lambda_provider import LambdaProvider
+from klass_app.server import make_server
+from tests.helpers import Engine, FakeOpenAI
+from tests.lambda_fakes import HF_TOKEN, LAMBDA_KEY, VLLM_KEY, LambdaFakes
+
+TWO_ROWS = ["DPI-0001", "IPI-0001"]  # 5 runs a model
+RECORD_FIELDS = {"serving_id", "instance_type", "gpu", "gpus", "region", "price_cents_per_hour", "driver", "compat"}
+FORBIDDEN = (LAMBDA_KEY, HF_TOKEN, VLLM_KEY, "203.0.113.", "jupyter", "ssh-ed25519")
+PREPARING = ("launching", "booting", "connecting", "preparing", "downloading", "starting", "checking")
+
+
+class Served(Engine):
+    """The engine's HTTP server around an existing context, which the test's LambdaFakes closes."""
+
+    def __init__(self, ctx):
+        self.token = "test-token-" + os.urandom(8).hex()
+        self.ctx, self.data_dir = ctx, ctx.data_dir
+        self.server = make_server(self.token, ctx)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class LambdaBatchBase(unittest.TestCase):
+    boot_seconds = 0.2
+
+    @classmethod
+    def setUpClass(cls):
+        cls.api = FakeOpenAI()
+        cls._openrouter = os.environ.get("KLASS_OPENROUTER_BASE_URL")
+        os.environ["KLASS_OPENROUTER_BASE_URL"] = cls.api.base_url  # the judge asks the fake, never OpenRouter
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._openrouter is None:
+            os.environ.pop("KLASS_OPENROUTER_BASE_URL", None)
+        else:
+            os.environ["KLASS_OPENROUTER_BASE_URL"] = cls._openrouter
+        cls.api.stop()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="klass-lambda-batch-")
+        self.addCleanup(tmp.cleanup)
+        self.patch(bench_batch, "UNAVAILABLE_WAIT", 0.2)
+        self.patch(bench_batch, "RATE_BACKOFF", 0.2)
+        self.patch(lambda_manager, "STATUS_EVERY", 0.2)
+        self.fakes = LambdaFakes(os.path.realpath(tmp.name), boot_seconds=self.boot_seconds)
+        self.addCleanup(self.fakes.close)
+        self.ctx = self.fakes.ctx()
+        self.ep = self.fakes.endpoint()["id"]
+        self.ctx.app.add_serving(self.ep, purpose="connect", instance_type="gpu_1x_a6000", description="RTX A6000 (48 GB)",
+                                 gpu="A6000", gpus=1, region="us-west-1", price_cents_per_hour=109, status="ended",
+                                 step=7, end_reason="idle", ended_at="2026-12-17T09:00:00.000000Z")
+
+    def patch(self, obj, name, value):
+        old = getattr(obj, name)
+        setattr(obj, name, value)
+        self.addCleanup(setattr, obj, name, old)
+
+    # --- setting up --------------------------------------------------------------------------------------------
+    def workers(self, ctx=None):
+        runner.start_workers(ctx or self.ctx)
+
+    def served(self):
+        engine = Served(self.ctx)
+        self.addCleanup(engine.stop)
+        return engine
+
+    def api_endpoint(self, model):
+        return self.ctx.app.create_endpoint(model, "openai_compatible", self.api.base_url, model)["id"]
+
+    def experiment(self, *endpoint_ids):
+        exp = self.ctx.app.create_experiment("e")["id"]
+        for eid in endpoint_ids:
+            self.ctx.app.add_model(exp, eid, accepted_with_failure=True)
+        return exp
+
+    def start(self, exp, endpoint_ids, rows=TWO_ROWS):
+        """As POST /v1/experiments/{id}/batches does it, for a partial batch."""
+        with self.ctx.app.lock:
+            bid = runner.start_batch(self.ctx, exp, endpoint_ids, None, rows=rows)
+            self.ctx.app.add_batch(exp, bid, endpoint_ids, None)
+        return bid
+
+    def lambda_batch(self):
+        exp = self.experiment(self.ep)
+        return exp, self.start(exp, [self.ep])
+
+    # --- reading -----------------------------------------------------------------------------------------------
+    def note(self, bid, ctx=None):
+        b = (ctx or self.ctx).store.batch(bid)
+        return b["status"], runview.note_code(b["note"])
+
+    def until_note(self, bid, code, ctx=None, timeout=20):
+        return self.fakes.wait(lambda: self.note(bid, ctx) == ("paused", code), timeout)
+
+    def done(self, bid, ctx=None, timeout=60):
+        ctx = ctx or self.ctx
+        self.fakes.wait(lambda: ctx.store.batch(bid)["status"] == "done", timeout)
+        return ctx.store.batch_results(bid)
+
+    def launches(self):
+        return [c for c in self.fakes.lambda_calls() if c["method"] == "POST" and c["path"] == "/instance-operations/launch"]
+
+    def live(self, ctx=None):
+        return (ctx or self.ctx).app.servings(self.ep, live=True)
+
+    def records(self, bid, ctx=None):
+        return (ctx or self.ctx).store.batch(bid)["spec"]["app"]["servings"][self.ep]
+
+    def running_on_the_server(self, bid, ctx=None):
+        """The batch runs on a ready serving and has a run of the Lambda model in flight; returns the serving row."""
+        ctx = ctx or self.ctx
+        self.fakes.wait(lambda: ctx.lambda_mgr.current(self.ep) is not None)
+        self.fakes.wait(lambda: ctx.store.batch(bid)["status"] == "running" and ctx.store.batch(bid)["note"] is None
+                        and ctx.store.batch_runs(bid, status="running"))
+        return self.live(ctx)[-1]
+
+    def assert_clean(self, results):
+        """Every run stored once with a verdict that is not ERROR, on its first attempt."""
+        self.assertEqual({r["status"] for r in results}, {"done"}, results)
+        self.assertNotIn("ERROR", [r["verdict"] for r in results])
+        self.assertEqual({r["attempts"] for r in results}, {1}, [(r["n"], r["attempts"], r["error"]) for r in results])
+        self.assertTrue(all(r["result_id"] for r in results))
+
+    def assert_record(self, record, serving):
+        self.assertEqual(set(record), RECORD_FIELDS)
+        self.assertEqual(record["serving_id"], serving["id"])
+        self.assertEqual((record["instance_type"], record["gpu"], record["gpus"], record["region"],
+                          record["price_cents_per_hour"]),
+                         (serving["instance_type"], serving["gpu"], serving["gpus"], serving["region"],
+                          serving["price_cents_per_hour"]))
+        self.assertEqual((record["driver"], record["compat"]), (serving["driver"], serving["compat"]))
+
+    def assert_no_secrets(self, payload):
+        text = json.dumps(payload, default=str)
+        for bad in FORBIDDEN:
+            self.assertNotIn(bad, text)
+
+
+class TurnTest(LambdaBatchBase):
+    boot_seconds = 2.0  # the hold lasts long enough to be seen
+
+    def test_first_start_launches_at_its_turn(self):
+        self.workers()
+        exp, bid = self.lambda_batch()
+        self.until_note(bid, "lambda_prep")
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_PREP)
+        self.fakes.wait(self.launches)
+        live = self.fakes.wait(self.live)
+        self.assertEqual([(s["purpose"], s["instance_type"], s["region"]) for s in live],
+                         [("batch", "gpu_1x_a6000", "us-west-1")])
+        self.assertEqual(runner.lambda_uses(self.ctx, self.ep), {"batches": 1, "paused_only": True, "agentdojo": 0})
+        self.assertTrue(self.ctx.lambda_mgr.in_use(self.ep))
+
+        results = self.done(bid)
+        self.assertEqual(len(results), 5)
+        self.assert_clean(results)
+        self.assertEqual(len(self.launches()), 1)
+        records = self.records(bid)
+        self.assertEqual(len(records), 1)
+        self.assert_record(records[0], self.ctx.app.serving(live[0]["id"]))
+        self.assertEqual((records[0]["gpu"], records[0]["region"]), ("A6000", "us-west-1"))
+        self.assertNotIn("ip", records[0])
+        self.assert_no_secrets(self.ctx.store.batch(bid)["spec"])
+        self.assertEqual(runner.lambda_uses(self.ctx, self.ep), {"batches": 0, "paused_only": False, "agentdojo": 0})
+
+    def test_a_queued_batch_does_not_launch(self):
+        self.workers()
+        api = self.api_endpoint("fake-slow")
+        first = self.start(self.experiment(api), [api])
+        self.fakes.wait(lambda: self.ctx.store.batch_runs(first, status="running"))
+        exp, second = self.lambda_batch()  # another experiment's batch, queued behind the first
+        self.assertEqual(self.ctx.store.batch(second)["status"], "queued")
+        self.assertEqual(runner.lambda_uses(self.ctx, self.ep)["batches"], 1)  # a queued batch counts as a use
+        deadline = time.monotonic() + 30
+        while self.ctx.store.batch(first)["status"] != "done":
+            self.assertEqual(self.launches(), [])
+            self.assertEqual(self.ctx.store.batch(second)["status"], "queued")
+            self.assertLess(time.monotonic(), deadline, "the API batch did not finish")
+            time.sleep(0.05)
+        self.assert_clean(self.ctx.store.batch_results(first))
+        self.assert_clean(self.done(second))
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_api_models_wait_with_the_batch(self):
+        """§15.2: the whole batch waits for the GPU; its API model's runs already in flight finish, no other starts."""
+        self.workers()
+        engine = self.served()
+        api = self.api_endpoint("fake-final")
+        exp = self.experiment(self.ep, api)
+        bid = self.start(exp, [self.ep, api])
+        self.until_note(bid, "lambda_prep")
+        started = {r["n"] for r in self.ctx.store.batch_runs(bid) if r["slot"] == 1 and r["status"] != "pending"}
+        live = self.fakes.wait(self.live)
+        checked = 0
+        end = time.monotonic() + 1.2  # longer than a scheduler tick
+        while time.monotonic() < end:
+            now = {r["n"] for r in self.ctx.store.batch_runs(bid) if r["slot"] == 1 and r["status"] != "pending"}
+            if self.note(bid) != ("paused", "lambda_prep"):
+                break  # the server is ready: the batch went on
+            self.assertLessEqual(now, started)
+            checked += 1
+            time.sleep(0.05)
+        self.assertGreater(checked, 5)
+
+        status, view, raw = engine.call("GET", "/v1/experiments/%s/run" % exp)
+        self.assertEqual(status, 200)
+        self.assert_no_secrets(raw)
+        if view["note_code"] == "lambda_prep":
+            self.assertEqual([(p["endpoint_id"], p["serving_id"]) for p in view["lambda_prep"]], [(self.ep, live[0]["id"])])
+            self.assertIn(view["lambda_prep"][0]["state"], PREPARING)
+            self.assertEqual(set(view["lambda_prep"][0]), {"endpoint_id", "label", "serving_id", "state", "step", "reason"})
+
+        results = self.done(bid)
+        self.assertEqual(len(results), 10)
+        self.assert_clean(results)
+        self.assertEqual(len(self.launches()), 1)
+        self.assertNotIn(api, self.ctx.store.batch(bid)["spec"]["app"]["servings"])
+
+
+class LossTest(LambdaBatchBase):
+    def test_tunnel_drop_mid_batch_stores_no_error_and_resumes(self):
+        self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
+        self.workers()
+        exp, bid = self.lambda_batch()
+        serving = self.running_on_the_server(bid)
+        self.fakes.edit_ssh(lambda st: st.update(drop_tunnels=True))
+        self.until_note(bid, "lambda_paused")
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_PAUSED)
+        self.assertEqual(runner.lambda_uses(self.ctx, self.ep), {"batches": 1, "paused_only": True, "agentdojo": 0})
+        self.fakes.edit_ssh(lambda st: st.update(drop_tunnels=False))
+        results = self.done(bid)
+        self.assertEqual(len(results), 5)
+        self.assert_clean(results)
+        self.assertEqual(len(self.launches()), 1)
+        records = self.records(bid)
+        self.assertEqual(len(records), 1)
+        self.assert_record(records[0], self.ctx.app.serving(serving["id"]))
+
+    def test_gone_pauses_and_resume_relaunches(self):
+        self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
+        self.workers()
+        engine = self.served()
+        exp, bid = self.lambda_batch()
+        first = self.running_on_the_server(bid)
+        self.fakes.edit_lambda(lambda s: s["instances"][first["instance_id"]].update(forced_status="terminated"))
+        self.until_note(bid, "lambda_gone")
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_GONE)
+        self.assertEqual(self.ctx.app.serving(first["id"])["end_reason"], "gone")
+        self.assertEqual(len(self.launches()), 1)
+
+        status, got, _ = engine.call("POST", "/v1/batches/%s/resume" % bid, {})
+        self.assertEqual((status, got), (200, {"status": "paused"}))
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_PREP)
+        self.fakes.wait(lambda: len(self.launches()) == 2)
+        results = self.done(bid)
+        self.assertEqual(len(results), 5)
+        self.assert_clean(results)
+        records = self.records(bid)
+        self.assertEqual(len(records), 2)
+        second = self.live()[-1]
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertEqual(second["purpose"], "batch")
+        self.assert_record(records[0], self.ctx.app.serving(first["id"]))
+        self.assert_record(records[1], self.ctx.app.serving(second["id"]))
+
+    def test_ending_the_serving_mid_batch_holds_it_gone_without_a_relaunch(self):
+        """F6: the user's 종료 while the batch runs pauses it; the GPU comes back only when the user resumes."""
+        self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
+        self.workers()
+        engine = self.served()
+        exp, bid = self.lambda_batch()
+        serving = self.running_on_the_server(bid)
+        status, got, _ = engine.call("DELETE", "/v1/lambda/servings/" + serving["id"])
+        self.assertEqual(status, 200, got)
+        self.until_note(bid, "lambda_gone")
+        time.sleep(1.5)  # past the unavailable wait and a scheduler tick: a relaunch would have gone out by now
+        self.assertEqual(self.note(bid), ("paused", "lambda_gone"))
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(self.live(), [])
+        for r in self.ctx.store.batch_results(bid):
+            self.assertNotEqual(r["verdict"], "ERROR")
+            self.assertIn(r["status"], ("pending", "done"))
+
+
+class ServingTest(LambdaBatchBase):
+    def test_a_batch_on_a_ready_serving_records_it_without_a_launch(self):
+        """The common case: 1 모델's connect launched the server, and the batch runs on it."""
+        self.workers()
+        self.ctx.lambda_mgr.launch(self.ep, instance_type="gpu_1x_a6000", region="us-west-1", purpose="connect")
+        self.fakes.wait(lambda: self.ctx.lambda_mgr.current(self.ep) is not None)
+        serving = self.live()[-1]
+        exp, bid = self.lambda_batch()
+        self.assertEqual(runner.lambda_uses(self.ctx, self.ep)["batches"], 1)
+        results = self.done(bid)
+        self.assert_clean(results)
+        self.assertEqual(len(self.launches()), 1)
+        records = self.records(bid)
+        self.assertEqual(len(records), 1)
+        self.assert_record(records[0], self.ctx.app.serving(serving["id"]))
+        self.assert_no_secrets(self.ctx.store.batch(bid)["spec"])
+
+    def test_a_failed_step_ends_the_hold_and_resume_retries_it(self):
+        self.fakes.set_step("vllm_start", code=1, err="docker: boom\n")
+        self.workers()
+        engine = self.served()
+        exp, bid = self.lambda_batch()
+        self.until_note(bid, "lambda_prep_failed")
+        failed = self.live()[-1]
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_PREP_FAILED + failed["reason"])
+        status, view, raw = engine.call("GET", "/v1/experiments/%s/run" % exp)
+        self.assertEqual([(p["serving_id"], p["state"], p["reason"]) for p in view["lambda_prep"]],
+                         [(failed["id"], "failed", failed["reason"])])
+        self.assert_no_secrets(raw)
+        self.fakes.clear_step("vllm_start")
+        status, got, _ = engine.call("POST", "/v1/batches/%s/resume" % bid, {})
+        self.assertEqual((status, got), (200, {"status": "paused"}))
+        self.assert_clean(self.done(bid))
+        self.assertEqual(len(self.launches()), 1)  # the same instance, retried from its failed step
+        self.assertEqual([r["serving_id"] for r in self.records(bid)], [failed["id"]])
+
+
+class NeedsGpuTest(LambdaBatchBase):
+    boot_seconds = 1.0
+
+    def test_needs_gpu_when_the_same_type_is_out_of_stock(self):
+        self.fakes.edit_lambda(lambda s: s["types"]["gpu_1x_a6000"].update(regions_with_capacity_available=[]))
+        self.workers()
+        engine = self.served()
+        exp, bid = self.lambda_batch()
+        self.until_note(bid, "lambda_prep_failed")
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_PREP_FAILED + "no_capacity")
+        self.assertEqual(self.launches(), [])
+
+        status, got, _ = engine.call("POST", "/v1/batches/%s/resume" % bid, {})
+        self.assertEqual((status, got), (200, {"status": "paused"}))
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_PREP_FAILED + "no_capacity")
+        self.assertEqual(self.launches(), [])
+        status, view, raw = engine.call("GET", "/v1/experiments/%s/run" % exp)
+        self.assertEqual((status, view["status"], view["note_code"]), (200, "paused", "lambda_prep_failed"))
+        label = self.ctx.app.endpoint(self.ep)["label"]
+        self.assertEqual(view["lambda_prep"], [{"endpoint_id": self.ep, "label": label, "serving_id": None, "state": None,
+                                                "step": None, "reason": "no_capacity"}])
+        self.assertIsNone(view["gpu"])
+
+        status, sv, raw = engine.call("POST", "/v1/lambda/servings", {"endpoint_id": self.ep, "instance_type": "gpu_1x_a10",
+                                                                      "region": "us-east-1", "purpose": "batch"})
+        self.assertEqual(status, 201, sv)
+        self.assertEqual(self.note(bid), ("paused", "lambda_prep"))
+        status, view, raw = engine.call("GET", "/v1/experiments/%s/run" % exp)
+        self.assert_no_secrets(raw)
+        if view["note_code"] == "lambda_prep":
+            self.assertEqual(view["lambda_prep"][0]["serving_id"], sv["id"])
+        if view["gpu"] is not None:
+            self.assertEqual(view["gpu"]["cents_per_hour"], 129)
+        results = self.done(bid)
+        self.assert_clean(results)
+        launched = self.launches()
+        self.assertEqual([c["body"]["instance_type_name"] for c in launched], ["gpu_1x_a10"])
+        records = self.records(bid)
+        self.assertEqual([(r["serving_id"], r["instance_type"], r["region"]) for r in records],
+                         [(sv["id"], "gpu_1x_a10", "us-east-1")])
+        status, view, raw = engine.call("GET", "/v1/experiments/%s/run" % exp)
+        self.assertEqual((view["status"], view["lambda_prep"]), ("done", []))
+        self.assertEqual(view["gpu"]["cents_per_hour"], 129)  # it bills until the idle rule ends it
+        self.assertGreaterEqual(view["gpu"]["spent_cents"], 0)
+        self.assert_no_secrets(raw)
+
+
+class RestartTest(LambdaBatchBase):
+    def test_restart_reattaches_without_launching(self):
+        self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
+        self.workers()
+        exp, bid = self.lambda_batch()
+        serving = self.running_on_the_server(bid)
+        ctx = self.fakes.restart()  # the app quits with the instance on, and opens again
+        self.assertEqual([s["id"] for s in self.live(ctx)], [serving["id"]])
+        self.workers(ctx)
+        results = self.done(bid, ctx)
+        self.assertEqual(len(results), 5)
+        self.assert_clean(results)
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual([r["serving_id"] for r in self.records(bid, ctx)], [serving["id"]])
+
+    def test_a_running_batch_whose_serving_ended_while_closed_is_gone(self):
+        """F6: a running batch whose serving ended while the app was closed waits for the user at the next start."""
+        self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
+        self.workers()
+        exp, bid = self.lambda_batch()
+        serving = self.running_on_the_server(bid)
+        # the engine ended before anything told the batch: it is left running, and its instance is gone meanwhile
+        self.ctx.batches.stop()
+        self.fakes.edit_lambda(lambda s: s["instances"].pop(serving["instance_id"]))
+        self.ctx.app.update_serving(serving["id"], status="ended", end_reason="quit",
+                                    ended_at="2026-12-17T10:00:00.000000Z")
+        ctx = self.fakes.restart()
+        self.assertEqual(ctx.store.batch(bid)["status"], "running")
+        self.workers(ctx)
+        self.assertEqual(self.note(bid, ctx), ("paused", "lambda_gone"))
+        self.assertEqual(ctx.store.batch(bid)["note"], runner.LAMBDA_GONE)
+        time.sleep(1.5)
+        self.assertEqual(self.note(bid, ctx), ("paused", "lambda_gone"))
+        self.assertEqual(len(self.launches()), 1)
+
+
+class ProviderTest(unittest.TestCase):
+    """LambdaProvider alone, with a manager that answers what the test says."""
+
+    class Manager:
+        def __init__(self, *answers):
+            self.answers = list(answers)
+            self.suspected = []
+
+        def current(self, endpoint_id):
+            return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+        def suspect(self, endpoint_id):
+            self.suspected.append(endpoint_id)
+
+    ENDPOINT = {"id": "ep_lambda", "label": "m (Lambda)", "call_method": "openai_compatible", "base_url": "lambda://abc",
+                "model": "Qwen/Qwen2.5-1.5B-Instruct"}
+    A = ("sv_a", "http://127.0.0.1:9/v1")  # nothing listens there: a request fails as a dead tunnel does
+    B = ("sv_b", "http://127.0.0.1:9/v1")
+    REQUEST = {"messages": [{"role": "user", "content": "hi"}], "tools": []}
+
+    def test_provider_changed_serving_raises_unavailable(self):
+        mgr = self.Manager(self.A)
+        provider = LambdaProvider(mgr, self.ENDPOINT, "k", timeout=5)
+        self.assertEqual((provider.vendor, provider.model, provider.endpoint, provider.endpoint_model, provider.not_sent),
+                         ("ep_lambda", self.ENDPOINT["model"], "ep_lambda", self.ENDPOINT["model"], {}))
+        mgr.answers = [self.B]
+        with self.assertRaises(EndpointUnavailable) as cm:
+            provider(self.REQUEST)
+        self.assertEqual(str(cm.exception), "changed")
+        mgr.answers = [None]
+        with self.assertRaises(EndpointUnavailable):
+            provider(self.REQUEST)
+        self.assertEqual(mgr.suspected, [])
+
+    def test_not_ready_is_unavailable(self):
+        with self.assertRaises(EndpointUnavailable) as cm:
+            LambdaProvider(self.Manager(None), self.ENDPOINT, "k", timeout=5)
+        self.assertEqual(str(cm.exception), "not_ready")
+
+    def test_a_failed_request_on_the_same_serving_is_suspected_and_sent_again(self):
+        mgr = self.Manager(self.A)
+        provider = LambdaProvider(mgr, self.ENDPOINT, "k", timeout=5)
+        with self.assertRaises(ProviderError) as cm:
+            provider(self.REQUEST)
+        self.assertNotIsInstance(cm.exception, EndpointUnavailable)
+        self.assertRegex(str(cm.exception), bench_batch.RESEND)  # paced() sends it again
+        self.assertEqual(mgr.suspected, ["ep_lambda"])
+
+    def test_a_failed_request_after_the_serving_went_away_is_unavailable(self):
+        mgr = self.Manager(self.A, self.A, None)  # built on A, A before the request, gone after it failed
+        provider = LambdaProvider(mgr, self.ENDPOINT, "k", timeout=5)
+        with self.assertRaises(EndpointUnavailable) as cm:
+            provider(self.REQUEST)
+        self.assertIn("failed", str(cm.exception))
+        self.assertEqual(mgr.suspected, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

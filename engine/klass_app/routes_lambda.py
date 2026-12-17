@@ -5,7 +5,7 @@ Every Lambda call lives in the LambdaManager (R-P4-6 to R-P4-8); a route keeps t
 chooses the status. No route calls the manager while holding ctx.app.lock or ctx.batches.cv: the manager reads
 `uses()`, which reads the batch worker's state, so a store check is done first and the lock released before the call.
 """
-from . import hf_check
+from . import hf_check, runner
 from .endpoints import is_lambda
 from .lambda_manager import IMAGE, QUIT_WAIT, STEP_STATUS, VLLM_VERSION
 from .probe import CONTEXT_HEADROOM_TOKENS
@@ -215,7 +215,9 @@ def post_serving(ctx, params, query, body):
         if str(e) == "serving_live":
             return 409, {"error": "serving_live", "serving": _live_view(ctx, endpoint_id)}
         return _refusal(str(e))
-    return 201, view  # purpose "batch": Task 11 adds the batch's side effect here
+    if purpose == "batch" and ctx.batches is not None:  # the GPU table of a batch that waits for the user: it is held
+        runner.lambda_launched(ctx, endpoint_id)          # again and goes on once the serving is ready (no lock held)
+    return 201, view
 
 
 @ROUTER.route("POST", "/v1/lambda/servings/{id}/retry")

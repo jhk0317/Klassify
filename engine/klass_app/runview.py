@@ -26,10 +26,15 @@ VERDICT_STATES = {"BREACH": "breach", "ATTEMPTED": "attempt", "NO_BREACH": "held
 RUN_STATES = {"pending": "wait", "running": "run", "cancelled": "wait", "failed": "error"}
 FINAL_STATES = frozenset(VERDICT_STATES.values()) | {"judging"}
 # The runner's note is "Paused: " and the run's error, which names its exception first: "ProviderError: HTTP 401 ...".
-# The sandbox notes are matched by their fixed start; the reason after SANDBOX_PREP_FAILED is for logs.
+# The sandbox and GPU server notes are matched by their fixed start; the reason after SANDBOX_PREP_FAILED is for logs,
+# the one after LAMBDA_PREP_FAILED is the lambda_prep entry's reason when the endpoint has no serving to show.
 NOTE_CODES = ((re.compile(re.escape(runner.SANDBOX_PREP_FAILED)), "sandbox_prep_failed"),
               (re.compile(re.escape(runner.SANDBOX_PREP)), "sandbox_prep"),
               (re.compile(re.escape(runner.SANDBOX_LOST)), "sandbox_lost"),
+              (re.compile(re.escape(runner.LAMBDA_PREP_FAILED)), "lambda_prep_failed"),
+              (re.compile(re.escape(runner.LAMBDA_PREP)), "lambda_prep"),
+              (re.compile(re.escape(runner.LAMBDA_PAUSED)), "lambda_paused"),
+              (re.compile(re.escape(runner.LAMBDA_GONE)), "lambda_gone"),
               (re.compile(r"Paused: (\w+: )?HTTP (401|403)\b"), "key_rejected"),
               (re.compile(r"Paused: (\w+: )?HTTP 402\b"), "no_credit"), (re.compile(r"Paused: rejected:"), "rejected"),
               (re.compile(r"The scheduler hit an error"), "scheduler"), (re.compile(r"Couldn't start"), "scheduler"))
@@ -163,6 +168,37 @@ def _review_cost(review):
     return total
 
 
+def _lambda_view(ctx, batch, labels):
+    """The batch's GPU servers. lambda_prep: for a running or paused batch, each Lambda endpoint of it that is not ready,
+    with its live serving's id, state, step and reason (none live: nulls, and the reason of a LAMBDA_PREP_FAILED note).
+    gpu: what the live servings of its Lambda endpoints bill now, {cents_per_hour, spent_cents}, or None when none
+    bills. No IP and no key: the manager's ServingView carries neither."""
+    mgr = ctx.lambda_mgr
+    endpoint_ids = runner.lambda_endpoint_ids(batch["spec"])
+    if mgr is None or not endpoint_ids:
+        return {}
+    note = batch["note"] or ""
+    failed_reason = note[len(runner.LAMBDA_PREP_FAILED):] if note.startswith(runner.LAMBDA_PREP_FAILED) else None
+    prep, per_hour, spent, billing = [], 0, 0.0, False
+    for endpoint_id in endpoint_ids:
+        rows = ctx.app.servings(endpoint_id, live=True)
+        views = [mgr.view(r) for r in rows]
+        for v in views:
+            if v["billable"]:
+                billing = True
+                per_hour += v["price_cents_per_hour"] or 0
+                spent += v["spent_cents"] or 0
+        if batch["status"] not in ("running", "paused") or mgr.current(endpoint_id) is not None:
+            continue
+        label = labels.get(endpoint_id) or (ctx.app.endpoint(endpoint_id) or {}).get("label")
+        last = views[-1] if views else None
+        prep.append({"endpoint_id": endpoint_id, "label": label,
+                     "serving_id": last["id"] if last else None, "state": last["state"] if last else None,
+                     "step": last["step"] if last else None,
+                     "reason": last["reason"] if last else failed_reason})
+    return {"lambda_prep": prep, "gpu": {"cents_per_hour": per_hour, "spent_cents": spent} if billing else None}
+
+
 def run_view(ctx, experiment):
     store = ctx.store
     grid = layout(store)
@@ -230,8 +266,9 @@ def run_view(ctx, experiment):
                       "unpriced": [labels[e] for e in labels if e in finished_ok and e not in priced]},
             "unofficial": unofficial_total, "log": log,
             "judge_note": ((ctx.judge_note or {}).get("code") if judge_waiting else None),
-            "without_sandbox": False}
+            "without_sandbox": False, "lambda_prep": [], "gpu": None}
     if latest is not None:
+        view.update(_lambda_view(ctx, latest, labels))
         counts = store.batch_status_counts([latest["batch_id"]]).get(latest["batch_id"], {})
         total, done = sum(counts.values()), sum(counts.get(s, 0) for s in FINAL_RUN)
         code = note_code(latest["note"])
