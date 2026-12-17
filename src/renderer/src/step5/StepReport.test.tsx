@@ -31,6 +31,12 @@ describe("StepReport", () => {
   beforeEach(() => { dockerState = "ready"; sandboxFails = false; });
   beforeEach(() => { window.location.hash = "#/experiments/exp_x/5"; });
 
+  it("StepReport renders no AgentDojo section without a run", async () => {
+    setup(card([sft, orig]));
+    await screen.findByText(/SFT 모델은 원본 모델보다/);
+    expect(screen.queryByRole("heading", { name: "AgentDojo" })).toBeNull();
+  });
+
   it("shows the not-ready message on 409", async () => {
     setup({ status: 409, error: "not_ready" });
     expect(await screen.findByText("실행이 모두 끝나면 성적서가 열립니다.")).toBeInTheDocument();

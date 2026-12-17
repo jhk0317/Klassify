@@ -6,6 +6,7 @@ import { PageHead } from "../ui/PageHead";
 import { RankBars, type RankBarItem } from "../ui/RankBars";
 import { RankTable, type RankRow } from "../ui/RankTable";
 import { SectionHead } from "../ui/SectionHead";
+import { AgentDojoSection } from "./AgentDojoSection";
 import { ProbeTable } from "./ProbeTable";
 import { RunState, needsRunState } from "./RunState";
 import { reviewable, sentence } from "./summary";
@@ -119,6 +120,7 @@ function Ready({ expId, card }: { expId: string; card: Scorecard }) {
           <RunState models={models} retry={retry} />
         </section>
       )}
+      <AgentDojoSection expId={expId} />
     </main>
   );
 }
