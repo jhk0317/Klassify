@@ -1,14 +1,14 @@
 # agentdojo 0.1.35 and every dependency, wheels only, for CPython 3.12 on macOS 13 or later. Do not edit.
-# made: python3 scripts/agentdojo_lock.py --prior-to 2026-12-17T00:00:00Z
+# made: python3 scripts/agentdojo_lock.py --prior-to 2026-12-17T00:00:00Z --constraint 'anthropic<1' --installed-bytes 232857600
 # platforms: macosx_13_0_arm64 macosx_13_0_x86_64
-# download-bytes: arm64=38359032 x86_64=38627831
-# installed-bytes: 261115904
+# download-bytes: arm64=36286381 x86_64=36555180
+# installed-bytes: 232857600
 agentdojo==0.1.35 \
     --hash=sha256:364bea4219716b716bf639f504d195943f7f6a5535d312ca41d7098704a2affd
 annotated-types==0.8.0 \
     --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
-anthropic==2.22.0 \
-    --hash=sha256:0c32bd48c16284937c6965780c13ae0a4116e87c68edb91fe95aad726135d062
+anthropic==0.125.0 \
+    --hash=sha256:3486013602eca76d8b12540764e53654f02cf4951110bca86cf06e67428a9f21
 anyio==4.16.0 \
     --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
 certifi==2026.11.20 \
@@ -92,8 +92,6 @@ meteorjson==3.13.0 \
     --hash=sha256:adef511d3b753ea6653d4dc6085baafd00d7ac42f61f75d45f02ce0a027d7157
 openai==3.72.0 \
     --hash=sha256:81a0b6989d73d526a3ea44db9cb2567655c84d137f94019e4eafdc2361790c1b
-opentelemetry-api==1.46.1 \
-    --hash=sha256:d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5
 orderly-set==5.5.0 \
     --hash=sha256:46f0b801948e98f427b412fcabb831677194c05c3b699b80de260374baa0b1e7
 ormsgpack==1.13.1 \

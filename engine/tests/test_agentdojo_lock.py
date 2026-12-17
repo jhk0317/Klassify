@@ -74,6 +74,30 @@ class WriteLockTest(unittest.TestCase):
                           {"arm64": self.arm, "x86_64": self.x86}, "t", None)
 
 
+class ConstraintTest(unittest.TestCase):
+    def test_constraints_reach_file_command_and_header(self):
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        cons = os.path.join(work, "c.txt")
+        al.write_constraints(cons, ["anthropic<1"], [("idna", "3.22")])
+        self.assertEqual(open(cons).read().split(), ["anthropic<1", "idna==3.22"])
+        cmd = al.download_cmd("py", "macosx_13_0_arm64", "/d", "2026-12-17T00:00:00Z", cons)
+        self.assertEqual(cmd[cmd.index("-c") + 1], cons)
+        self.assertNotIn("-c", al.download_cmd("py", "p", "/d", "t", None))
+        line = al.made_line("2026-12-17T00:00:00Z", ["anthropic<1"], 99)
+        self.assertEqual(line, "python3 scripts/agentdojo_lock.py --prior-to 2026-12-17T00:00:00Z "
+                               "--constraint 'anthropic<1' --installed-bytes 99")
+        arm, x86 = os.path.join(work, "a"), os.path.join(work, "x")
+        os.makedirs(arm)
+        os.makedirs(x86)
+        for d in (arm, x86):
+            open(os.path.join(d, "idna-3.22-py3-none-any.whl"), "wb").write(b"i")
+        out = os.path.join(work, "o.lock")
+        al.write_lock(out, "0.1.35", {"arm64": arm, "x86_64": x86}, "T", None, ["anthropic<1"])
+        self.assertIn("# made: python3 scripts/agentdojo_lock.py --prior-to T --constraint 'anthropic<1'\n",
+                      open(out).read())
+
+
 class CommittedLockTest(unittest.TestCase):
     def test_committed_lock_shape(self):
         text = open(LOCK).read()
@@ -83,11 +107,13 @@ class CommittedLockTest(unittest.TestCase):
         blocks = re.findall(r"^([A-Za-z0-9][^\s=]*)==(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n?)+)", text, re.M)
         reqs = [l for l in text.splitlines() if l and not l.startswith(("#", " "))]
         self.assertEqual(len(blocks), len(reqs))
-        self.assertEqual(len(reqs), 71)
+        self.assertEqual(len(reqs), 70)
         names = [b[0] for b in blocks]
         self.assertEqual(names, sorted(names))
         self.assertNotIn("torch", names)
         self.assertNotIn("transformers", names)
+        self.assertTrue([b for b in blocks if b[0] == "anthropic" and b[1].startswith("0.")])
+        self.assertIn("--constraint 'anthropic<1'", text)
         self.assertIn(("cryptography", "48.0.1"), [(b[0], b[1]) for b in blocks])
 
 
