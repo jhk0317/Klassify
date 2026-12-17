@@ -104,6 +104,12 @@ describe("engineEnv", () => {
     expect(engineEnv(withDocker, false).KLASS_DOCKER).toBe("/tmp/evil/docker");
   });
 
+  it("drops KLASS_AGENTDOJO_PYTHON in a packaged build and keeps it unpackaged", () => {
+    const withPy = { ...base, KLASS_AGENTDOJO_PYTHON: "/tmp/evil/python3" };
+    expect("KLASS_AGENTDOJO_PYTHON" in engineEnv(withPy, true)).toBe(false);
+    expect(engineEnv(withPy, false).KLASS_AGENTDOJO_PYTHON).toBe("/tmp/evil/python3");
+  });
+
   it("engineEnv for a packaged app sets PYTHONNOUSERSITE and drops PYTHONHOME", () => {
     const env = engineEnv({ ...base, PYTHONHOME: "/elsewhere" }, true);
     expect(env.PYTHONNOUSERSITE).toBe("1");

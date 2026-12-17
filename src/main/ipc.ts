@@ -1,7 +1,7 @@
 // What the renderer may ask of main. Keys flow in (to the keychain and the engine), never back out.
 import type { IpcMain } from "electron";
 
-export const ALLOWED_PATHS = ["/v1/health", "/v1/endpoints", "/v1/experiments", "/v1/probes", "/v1/models/list", "/v1/sets", "/v1/batches", "/v1/results", "/v1/sandbox"];
+export const ALLOWED_PATHS = ["/v1/health", "/v1/endpoints", "/v1/experiments", "/v1/probes", "/v1/models/list", "/v1/sets", "/v1/batches", "/v1/results", "/v1/sandbox", "/v1/agentdojo"];
 export const RENDERER_SECRETS = ["openrouter", "lambda", "huggingface"] as const;
 const DOCKER_GUIDE_URL = "https://docs.docker.com/get-started/get-docker/";
 const METHODS = new Set(["GET", "POST", "DELETE"]);

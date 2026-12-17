@@ -7,6 +7,7 @@ import { PageHead } from "../ui/PageHead";
 import { SectionHead } from "../ui/SectionHead";
 import { SettingRow } from "../ui/SettingRow";
 import { StatusMark } from "../ui/StatusMark";
+import { AgentDojoRow } from "./AgentDojoRow";
 
 const NAMES: RendererSecret[] = ["openrouter", "lambda", "huggingface"];
 const c = ko.settings;
@@ -189,6 +190,11 @@ export function Settings() {
             <ImageState sb={sb} onMake={makeNow} onStop={stopMaking} />
           </SettingRow>
         )}
+      </section>
+
+      <section>
+        <SectionHead label={ko.agentdojo.env.section} />
+        <AgentDojoRow />
       </section>
 
       <section>

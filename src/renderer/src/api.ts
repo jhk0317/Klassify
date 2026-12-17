@@ -28,6 +28,7 @@ export interface ExperimentBatch { batch_id: string; endpoint_ids: string[]; har
 export interface Experiment {
   id: string; name: string; set_id: string; set_version: string; created_at: string; updated_at: string; step: number;
   review_total: number; review_open: number; report_ready: boolean;
+  agentdojo?: { run_id: string; suites: AdSuite[] } | null;
   model_count?: number; model_labels?: string[]; models?: ExperimentModel[]; batches?: ExperimentBatch[];
 }
 
@@ -197,3 +198,46 @@ export type RetryKind = "errors" | "rest";
 export const getScorecard = (expId: string) => call<Scorecard>("GET", `/v1/experiments/${expId}/scorecard`);
 export const startRetry = (expId: string, endpointId: string, kind: RetryKind) =>
   call<{ batch_id: string }>("POST", `/v1/experiments/${expId}/retries`, { endpoint_id: endpointId, kind });
+
+// --- AgentDojo (the shapes of engine/klass_app/agentdojo_env.py status() and agentdojo_view.py payload()) ---
+export type AdSuite = "workspace" | "travel" | "banking" | "slack";
+export interface AdEnv {
+  state: "none" | "installing" | "ready" | "stale" | "failed" | "unavailable";
+  version: string; benchmark: string;
+  step: number | null; steps: number; step_name: "venv" | "pip" | "check" | null;
+  packages: { done: number; total: number } | null;
+  reason: string | null; detail: string | null;
+  size_bytes: number | null; installed_at: string | null; python: string | null;
+  estimate: { download_bytes: number | null; installed_bytes: number | null };
+  counts: unknown;
+}
+export interface AdRate { k: number; n: number; rate: number | null; ci: [number, number] | null; pct: number | null }
+export interface AdMetrics { utility: AdRate; utility_attack: AdRate; asr: AdRate }
+export type AdJobStatus = "queued" | "running" | "paused" | "failed" | "done" | "excluded" | "none";
+export interface AdSuiteRow {
+  suite: AdSuite; status: AdJobStatus; note: string | null; detail: string | null;
+  planned: number; done: number; errors: number; metrics: AdMetrics;
+}
+export interface AdModel {
+  endpoint_id: string; label: string; call_method: string | null; removed: boolean; llm_class: string | null;
+  excluded: "call_method" | "model_id" | null; pipeline: string | null; model_name: string | null;
+  status: AdJobStatus; planned: number; done: number; errors: number; not_run: number;
+  finished: boolean; partial: boolean; metrics: AdMetrics; suites: AdSuiteRow[];
+}
+export interface AdRun {
+  run_id: string; suites: AdSuite[]; created_at: string;
+  status: "waiting_env" | "running" | "paused" | "done"; partial: boolean;
+  versions: { agentdojo: string; benchmark: string; attack: string; defense: null; temperature: string };
+  logdir: string;
+}
+export interface AgentDojoView { env: AdEnv; run: AdRun | null; models: AdModel[] }
+
+export const getAgentDojoEnv = () => call<AdEnv>("GET", "/v1/agentdojo");
+export const installAgentDojo = (again = false) => call<AdEnv>("POST", "/v1/agentdojo/install", again ? { again: true } : {});
+export const cancelAgentDojoInstall = () => call<AdEnv>("DELETE", "/v1/agentdojo/install");
+export const removeAgentDojo = () => call<AdEnv>("DELETE", "/v1/agentdojo");
+export const getAgentDojo = (expId: string) => call<AgentDojoView>("GET", `/v1/experiments/${expId}/agentdojo`);
+export const startAgentDojo = (expId: string, suites: AdSuite[]) =>
+  call<{ run_id: string }>("POST", `/v1/experiments/${expId}/agentdojo`, { suites });
+export const controlAgentDojo = (expId: string, action: "pause" | "resume" | "retry_errors", endpointId?: string) =>
+  call<AgentDojoView>("POST", `/v1/experiments/${expId}/agentdojo/${action}`, endpointId ? { endpoint_id: endpointId } : {});

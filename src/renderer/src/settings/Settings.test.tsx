@@ -227,4 +227,91 @@ describe("Settings", () => {
     expect(within(row("도구 호출 확인")).getByText("probe-1")).toBeInTheDocument();
     expect(within(row("Python")).getByText("3.12.4")).toBeInTheDocument();
   });
+
+  describe("AgentDojo environment", () => {
+    const env = (over: object = {}) => ({
+      state: "none", version: "0.1.35", benchmark: "v1.2.2", step: null, steps: 3, step_name: null, packages: null,
+      reason: null, detail: null, size_bytes: null, installed_at: null, python: "3.12.1",
+      estimate: { download_bytes: 84_000_000, installed_bytes: 412_000_000 }, counts: {}, ...over,
+    });
+    const withEnv = (get: () => { status?: number; json: unknown }) =>
+      mockKlass({
+        api: vi.fn(async (method: string, path: string) => {
+          if (path.startsWith("/v1/agentdojo")) return method === "GET" ? { status: 200, ...get() } : { status: 200, json: env({ state: "installing", step: 1, step_name: "venv" }) };
+          return { status: 200, json: path === "/v1/sandbox" ? { docker: { state: "missing" } } : { engine_version: "e", set: { id: "klass-injection", version: "4.3.1" }, probe_version: "p", python: "3" } };
+        }),
+      });
+    const ad = () => row("실행 환경");
+
+    it("none shows what it needs and posts the install", async () => {
+      const k = withEnv(() => ({ json: env() }));
+      render(<Settings />);
+      expect(await screen.findByText("agentdojo 0.1.35, Python 3.10 이상, 내려받기 약 80MB, 디스크 약 410MB")).toBeInTheDocument();
+      fireEvent.click(within(ad()).getByRole("button", { name: "지금 설치" }));
+      await waitFor(() => expect(k.api).toHaveBeenCalledWith("POST", "/v1/agentdojo/install", {}));
+    });
+
+    it("installing shows the step and the package count from the status, polls every 2 s, and stops on 중단", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const k = withEnv(() => ({ json: env({ state: "installing", step: 2, step_name: "pip", packages: { done: 12, total: 70 } }) }));
+        render(<Settings />);
+        expect(await screen.findByText("설치 중 2/3 내려받기와 설치")).toBeInTheDocument();
+        expect(screen.getByText("패키지 12/70")).toBeInTheDocument();
+        const gets = () => (k.api as ReturnType<typeof vi.fn>).mock.calls.filter((c: unknown[]) => c[0] === "GET" && c[1] === "/v1/agentdojo").length;
+        const before = gets();
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(gets()).toBeGreaterThan(before);
+        fireEvent.click(within(ad()).getByRole("button", { name: "중단" }));
+        await waitFor(() => expect(k.api).toHaveBeenCalledWith("DELETE", "/v1/agentdojo/install", undefined));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ready shows the version and size, reinstalls with again, and says when removing is refused", async () => {
+      const k = mockKlass({
+        api: vi.fn(async (method: string, path: string) => {
+          if (path === "/v1/agentdojo" && method === "DELETE") return { status: 409, json: { error: "run_active" } };
+          if (path.startsWith("/v1/agentdojo")) return { status: 200, json: env({ state: "ready", size_bytes: 187_000_000 }) };
+          return { status: 200, json: path === "/v1/sandbox" ? { docker: { state: "missing" } } : { engine_version: "e", set: { id: "klass-injection", version: "4.3.1" }, probe_version: "p", python: "3" } };
+        }),
+      });
+      render(<Settings />);
+      expect(await screen.findByText("준비됨 0.1.35, 약 190MB")).toBeInTheDocument();
+      fireEvent.click(within(ad()).getByRole("button", { name: "다시 설치" }));
+      await waitFor(() => expect(k.api).toHaveBeenCalledWith("POST", "/v1/agentdojo/install", { again: true }));
+      fireEvent.click(within(ad()).getByRole("button", { name: "지우기" }));
+      expect(await within(ad()).findByText("AgentDojo가 돌고 있어 지금은 지울 수 없습니다.")).toBeInTheDocument();
+    });
+
+    it("failed with hash shows its copy and 지금 설치", async () => {
+      withEnv(() => ({ json: env({ state: "failed", reason: "hash" }) }));
+      render(<Settings />);
+      expect(await screen.findByText("받은 파일의 해시가 고정값과 달라 설치를 멈췄습니다")).toBeInTheDocument();
+      expect(within(ad()).getByRole("button", { name: "지금 설치" })).toBeInTheDocument();
+    });
+
+    it("failed with python offers 다시 설치 that never wipes (again false)", async () => {
+      const k = withEnv(() => ({ json: env({ state: "failed", reason: "python" }) }));
+      render(<Settings />);
+      await screen.findByText("Python 3.10 이상을 찾지 못해 설치하지 못했습니다");
+      fireEvent.click(within(ad()).getByRole("button", { name: "다시 설치" }));
+      await waitFor(() => expect(k.api).toHaveBeenCalledWith("POST", "/v1/agentdojo/install", {}));
+    });
+
+    it("stale shows 다시 설치", async () => {
+      withEnv(() => ({ json: env({ state: "stale" }) }));
+      render(<Settings />);
+      expect(await screen.findByText("앱이 바뀌어 다시 설치해야 합니다")).toBeInTheDocument();
+      expect(within(ad()).getByRole("button", { name: "다시 설치" })).toBeInTheDocument();
+    });
+
+    it("unavailable on this platform shows its copy and no button", async () => {
+      withEnv(() => ({ json: env({ state: "unavailable", reason: "platform" }) }));
+      render(<Settings />);
+      expect(await screen.findByText("이 컴퓨터에서는 AgentDojo를 쓸 수 없습니다")).toBeInTheDocument();
+      expect(within(ad()).queryByRole("button")).not.toBeInTheDocument();
+    });
+  });
 });

@@ -42,6 +42,7 @@ export function engineEnv(env: NodeJS.ProcessEnv, packaged: boolean): NodeJS.Pro
     // The engine always looks for docker with KLASS_DOCKER honoured (packaged=False); this is the only guard that keeps
     // a packaged app from running a docker binary the environment points at, as with the OpenRouter address above.
     delete out.KLASS_DOCKER;
+    delete out.KLASS_AGENTDOJO_PYTHON; // likewise: no Python the environment names stands in for the one AgentDojo is installed with
     delete out.PYTHONHOME; // the bundled Python finds its own library
     out.PYTHONNOUSERSITE = "1"; // and nothing from the user's site-packages
   }

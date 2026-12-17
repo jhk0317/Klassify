@@ -64,6 +64,16 @@ describe("ipc handlers", () => {
     expect(calls.map((c) => c[1])).toEqual(["/v1/sandbox", "/v1/sandbox/prepare", "/v1/sandbox/prepare"]);
   });
 
+  it("engine:request allows the AgentDojo routes", async () => {
+    const { d, calls } = deps();
+    const h = createHandlers(d);
+    await h.engineRequest("GET", "/v1/agentdojo");
+    await h.engineRequest("POST", "/v1/agentdojo/install", { again: true });
+    await h.engineRequest("DELETE", "/v1/agentdojo/install");
+    await h.engineRequest("POST", "/v1/experiments/e1/agentdojo", { suites: ["travel"] });
+    expect(calls.map((c) => c[1])).toEqual(["/v1/agentdojo", "/v1/agentdojo/install", "/v1/agentdojo/install", "/v1/experiments/e1/agentdojo"]);
+  });
+
   it("has no docker:status channel", () => {
     const { d } = deps();
     expect("dockerStatus" in createHandlers(d)).toBe(false);
