@@ -1,7 +1,10 @@
 import json
 import os
 import shutil
+import socket
 import tempfile
+import threading
+import time
 import unittest
 
 from klass_app import lambda_api
@@ -159,6 +162,62 @@ class LambdaApiTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
         self.assertEqual(fake_lambda_api.DEFAULT_STATE, before)
+
+    def test_an_instance_carries_its_type_and_price(self):
+        iid = self._launch()
+        for inst in (self.client.instance(iid), self.client.instances()[0]):
+            self.assertEqual((inst["instance_type"], inst["gpu"], inst["price_cents_per_hour"]), ("gpu_1x_a6000", "A6000", 109))
+
+    def test_pacing_holds_concurrent_requests_apart(self):
+        # R-P4-5 item 10: workers, the monitor and terminate() share one client; two threads must not both pass the gap
+        gate, inside, slept = threading.Event(), threading.Event(), []
+        now = [100.0]
+
+        def sleep(s):
+            slept.append(s)
+            if len(slept) == 1:
+                inside.set()
+                gate.wait(5)
+            now[0] += s
+        c = LambdaClient(KEY, base=self.base, sleep=sleep, clock=lambda: now[0])
+        c._last_request = now[0]  # the next request must wait MIN_GAP
+        first = threading.Thread(target=c._pace, args=(False,))
+        first.start()
+        self.assertTrue(inside.wait(5))
+        second = threading.Thread(target=c._pace, args=(False,))
+        second.start()
+        time.sleep(0.2)
+        self.assertTrue(second.is_alive())  # waiting its turn, not pacing from the same old timestamp
+        gate.set()
+        first.join(5)
+        second.join(5)
+        self.assertEqual(slept, [1.0, 1.0])
+        self.assertEqual(now[0], 102.0)
+
+    def test_a_rate_limited_launch_paces_the_launch_gap_once(self):
+        self._launch()
+        fake_lambda_api.edit(self.state, lambda s: s.update(rate_limit_next=2))
+        self.t.slept.clear()
+        self._launch()
+        self.assertEqual(self.t.slept, [12.0, 2, 4])
+
+    def test_a_broken_response_is_unreachable(self):
+        # http.client errors that are not OSError (IncompleteRead) must not escape raw into the monitor thread
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+
+        def answer():
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"data\"")
+        threading.Thread(target=answer, daemon=True).start()
+        c = self._client(base="http://127.0.0.1:%d/api/v1" % listener.getsockname()[1])
+        with self.assertRaises(LambdaError) as cm:
+            c.instance_types()
+        self.assertEqual(cm.exception.code, "unreachable")
 
     def test_guard_points_at_a_dead_port(self):
         self.assertTrue(lambda_api.base_url().startswith("http://127.0.0.1:9"))

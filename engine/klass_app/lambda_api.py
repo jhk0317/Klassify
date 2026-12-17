@@ -1,15 +1,18 @@
 """A small client for the Lambda Cloud API (https://cloud.lambda.com/api/v1), stdlib only.
 
 The API key goes out only in the Authorization: Bearer header; it is never put in a URL, a body, a log or an error.
-Requests are paced (MIN_GAP between any two, LAUNCH_GAP between launches) and a 429 waits RATE_WAITS before it gives up.
-An instance is returned without jupyter_token and jupyter_url: they are never copied.
+Requests are paced (MIN_GAP between any two, LAUNCH_GAP before a launch) across every thread that shares a client, and a
+429 waits RATE_WAITS before it gives up. An instance is returned without jupyter_token and jupyter_url: they are never
+copied.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -77,11 +80,14 @@ def _instance(raw: dict) -> dict:
     tags = {t.get("key"): t.get("value") for t in (raw.get("tags") or []) if isinstance(t, dict)}
     itype = raw.get("instance_type")
     itype = itype.get("name") if isinstance(itype, dict) else itype
+    kind = raw.get("instance_type") if isinstance(raw.get("instance_type"), dict) else {}
+    desc = kind.get("gpu_description") or kind.get("description") or ""
     region = raw.get("region")
     region = region.get("name") if isinstance(region, dict) else region
     return {"id": raw.get("id"), "status": raw.get("status"), "ip": raw.get("ip"), "region": region,
-            "instance_type": itype, "first_healthy": raw.get("first_healthy"), "tags": tags,
-            "name": raw.get("name")}
+            "instance_type": itype, "gpu": _short_gpu(desc) if desc else None,
+            "price_cents_per_hour": kind.get("price_cents_per_hour"), "first_healthy": raw.get("first_healthy"),
+            "tags": tags, "name": raw.get("name")}
 
 
 class LambdaClient:
@@ -94,20 +100,24 @@ class LambdaClient:
         self._clock = clock
         self._last_request: Optional[float] = None
         self._last_launch: Optional[float] = None
+        self._pace_lock = threading.Lock()  # the launch workers, the monitor and terminate() share one client
 
     def _pace(self, launch: bool) -> None:
-        now = self._clock()
-        wait = 0.0
-        if self._last_request is not None:
-            wait = max(wait, self._last_request + MIN_GAP - now)
-        if launch and self._last_launch is not None:
-            wait = max(wait, self._last_launch + LAUNCH_GAP - now)
-        if wait > 0:
-            self._sleep(wait)
-        now = self._clock()
-        self._last_request = now
-        if launch:
-            self._last_launch = now
+        """Wait for this request's turn. One thread at a time: a second waits here until the first has slept and taken
+        its timestamp, then paces from it. The lock guards only these two timestamps."""
+        with self._pace_lock:
+            now = self._clock()
+            wait = 0.0
+            if self._last_request is not None:
+                wait = max(wait, self._last_request + MIN_GAP - now)
+            if launch and self._last_launch is not None:
+                wait = max(wait, self._last_launch + LAUNCH_GAP - now)
+            if wait > 0:
+                self._sleep(wait)
+            now = self._clock()
+            self._last_request = now
+            if launch:
+                self._last_launch = now
 
     def _once(self, method: str, path: str, body):
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -123,7 +133,8 @@ class LambdaClient:
                 status = resp.status
         except urllib.error.HTTPError as e:
             raw, status = e.read(), e.code
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
+            # HTTPException: a response cut short (IncompleteRead) or malformed is no answer either
             raise LambdaError("unreachable", "Lambda Cloud에 연결할 수 없습니다.") from e
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
@@ -133,8 +144,10 @@ class LambdaClient:
 
     def _request(self, method: str, path: str, body=None, *, launch: bool = False):
         waits = list(RATE_WAITS)
+        first = True
         while True:
-            self._pace(launch)
+            self._pace(launch and first)  # the launch gap once: a 429's own waits pace the retries of the same launch
+            first = False
             status, payload = self._once(method, path, body)
             err = payload.get("error") if isinstance(payload, dict) else None
             api_code = err.get("code", "") if isinstance(err, dict) else ""

@@ -2,7 +2,9 @@
 (prints {"port": N}). All state lives in a JSON file edited under fcntl, so a test can change it while the server runs.
 
 State keys: key, types, instances, ssh_keys, boot_seconds, rate_limit_next, launch_error (null | "capacity" | "quota"),
-calls_file (one JSON line {"method", "path", "auth", "body"} per request).
+calls_file (one JSON line {"method", "path", "auth", "body"} per request), delays ({path: seconds} slept before a
+request to that path is answered, outside the state lock). An instance may carry forced_status ("terminated",
+"unhealthy", "booting", ...), which its GET answers instead of the status its boot time gives.
 """
 from __future__ import annotations
 
@@ -33,7 +35,8 @@ FIXTURE_TYPES = {
     for n, d, g, c, regions in _TYPES
 }
 DEFAULT_STATE = {"key": "fake-lambda-key-0001", "types": FIXTURE_TYPES, "instances": {}, "ssh_keys": [],
-                 "boot_seconds": 0, "rate_limit_next": 0, "launch_error": None, "calls_file": None, "next_id": 1}
+                 "boot_seconds": 0, "rate_limit_next": 0, "launch_error": None, "calls_file": None, "next_id": 1,
+                 "delays": {}}
 
 
 def _locked(state_path):
@@ -68,9 +71,10 @@ def edit(state_path, fn):
 
 def _public(inst, boot_seconds):
     out = dict(inst)
+    out.pop("forced_status", None)
     ready = time.time() - inst["launched_at"] >= boot_seconds
-    out["status"] = "active" if ready else "booting"
-    out["ip"] = inst["ip"] if ready else None
+    out["status"] = inst.get("forced_status") or ("active" if ready else "booting")
+    out["ip"] = inst["ip"] if out["status"] in ("active", "unhealthy") else None
     out["first_healthy"] = inst["launched_at"] + boot_seconds if ready else None
     return out
 
@@ -95,7 +99,9 @@ def _handle(state, method, path, body):
         iid = "fake-instance-%04d" % n
         state["instances"][iid] = {
             "id": iid, "name": body.get("name"), "region": {"name": body.get("region_name")},
-            "instance_type": {"name": body.get("instance_type_name")}, "tags": body.get("tags") or [],
+            "instance_type": dict((state["types"].get(body.get("instance_type_name")) or {}).get("instance_type")
+                                  or {"name": body.get("instance_type_name")}),
+            "tags": body.get("tags") or [],
             "ip": "203.0.113.%d" % (10 + n), "launched_at": time.time(),
             "ssh_key_names": body.get("ssh_key_names"), "jupyter_token": "fake-jupyter-token",
             "jupyter_url": "https://jupyter.invalid/?token=fake-jupyter-token"}
@@ -141,6 +147,13 @@ def make_handler(state_path):
             if path.startswith("/api/v1"):
                 path = path[len("/api/v1"):]
             auth = self.headers.get("Authorization", "")
+            lock = _locked(state_path)
+            try:
+                delay = float((_read(state_path).get("delays") or {}).get(path) or 0)
+            finally:
+                lock.close()
+            if delay:
+                time.sleep(delay)  # outside the lock: a test can read and change the state meanwhile
 
             def run(state):
                 if state.get("calls_file"):
