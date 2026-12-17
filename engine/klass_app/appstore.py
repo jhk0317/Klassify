@@ -2,6 +2,7 @@
 
 The bench Store (bench.db) stays exactly the vendored schema; nothing here touches it.
 """
+import hashlib
 import json
 import os
 import sqlite3
@@ -49,12 +50,65 @@ CREATE TABLE IF NOT EXISTS agentdojo_tasks (
   injection_task TEXT NOT NULL, status TEXT NOT NULL, utility INTEGER, security INTEGER, error_kind TEXT, error_type TEXT,
   error TEXT, seconds REAL, at TEXT NOT NULL,
   PRIMARY KEY (run_id, endpoint_id, suite, user_task, injection_task));
+CREATE TABLE IF NOT EXISTS lambda_endpoints (
+  endpoint_id TEXT PRIMARY KEY, config_key TEXT NOT NULL UNIQUE, repo TEXT NOT NULL, revision TEXT NOT NULL,
+  vllm_version TEXT NOT NULL, image_digest TEXT NOT NULL, dtype TEXT NOT NULL, max_model_len INTEGER NOT NULL,
+  max_model_len_reduced INTEGER NOT NULL, gpu_memory_utilization REAL NOT NULL, tool_call_parser TEXT,
+  parser_auto INTEGER NOT NULL, reasoning_parser TEXT, generation_config TEXT NOT NULL, quantization TEXT,
+  weights_bytes INTEGER NOT NULL, download_bytes INTEGER NOT NULL, tensor_heads INTEGER NOT NULL,
+  kv_bytes_per_token INTEGER NOT NULL, max_context INTEGER NOT NULL, token_needed INTEGER NOT NULL,
+  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lambda_servings (
+  id TEXT PRIMARY KEY, endpoint_id TEXT NOT NULL, purpose TEXT NOT NULL, instance_id TEXT, instance_type TEXT NOT NULL,
+  description TEXT, gpu TEXT, gpus INTEGER, region TEXT NOT NULL, price_cents_per_hour INTEGER NOT NULL,
+  image_family TEXT, driver TEXT, compat INTEGER, host_key TEXT, ip TEXT, local_port INTEGER,
+  status TEXT NOT NULL, lambda_status TEXT, step INTEGER NOT NULL, steps TEXT NOT NULL, reason TEXT,
+  launched_at TEXT, first_healthy TEXT, ended_at TEXT, end_reason TEXT, terminate_pending INTEGER NOT NULL DEFAULT 0,
+  last_seen_at TEXT, last_heartbeat_at TEXT, idle_since TEXT, probe_id TEXT, watchdog INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS lambda_servings_by_endpoint ON lambda_servings(endpoint_id, created_at);
+CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 # An AgentDojo job's fields other than its key (run_id, endpoint_id, suite), seq and updated_at. secret is the name the
 # key is kept under (openrouter or endpoint:<id>), never a key; routing is OpenRouter's `provider` object, JSON in the row.
 AGENTDOJO_JOB_FIELDS = ("status", "want", "llm_class", "model", "base_url", "routing", "secret", "agentdojo", "pipeline",
                         "model_name", "note", "detail")
+
+
+LAMBDA_SCHEME = "lambda://"
+# What makes two Lambda servers the same endpoint (plan Decision 3). The GPU, its count and the region belong to a serving.
+CONFIG_KEY_FIELDS = ("repo", "revision", "vllm_version", "tool_call_parser", "reasoning_parser", "dtype", "max_model_len")
+LAMBDA_COLUMNS = ("repo", "revision", "vllm_version", "image_digest", "dtype", "max_model_len", "max_model_len_reduced",
+                  "gpu_memory_utilization", "tool_call_parser", "parser_auto", "reasoning_parser", "generation_config",
+                  "quantization", "weights_bytes", "download_bytes", "tensor_heads", "kv_bytes_per_token", "max_context",
+                  "token_needed")
+_LAMBDA_FLAGS = ("parser_auto", "token_needed")
+
+SERVING_STATUSES = ("launching", "booting", "connecting", "preparing", "downloading", "starting", "checking", "ready",
+                    "lost", "failed", "stalled", "unknown", "terminating", "ended")
+SERVING_LIVE = tuple(s for s in SERVING_STATUSES if s != "ended")
+SERVING_FIELDS = ("purpose", "instance_id", "instance_type", "description", "gpu", "gpus", "region", "price_cents_per_hour",
+                  "image_family", "driver", "compat", "host_key", "ip", "local_port", "status", "lambda_status", "step",
+                  "steps", "reason", "launched_at", "first_healthy", "ended_at", "end_reason", "terminate_pending",
+                  "last_seen_at", "last_heartbeat_at", "idle_since", "probe_id", "watchdog")
+_SERVING_FLAGS = ("compat", "terminate_pending", "watchdog")
+SERVING_STEPS = 7
+
+LAMBDA_DEFAULTS = {"idle_minutes": 20, "quit_with_runs": "keep", "watchdog": True, "watchdog_hours": 12}
+_LAMBDA_CHOICES = {"idle_minutes": (10, 20, 60, None), "quit_with_runs": ("keep", "terminate"),
+                   "watchdog_hours": (6, 12, 24, 48, None)}
+_SETTING_PREFIX = "lambda."
+
+
+def config_key(config):
+    """The first 12 hex of the SHA-256 of canonical JSON over the fields that decide what the server returns."""
+    canon = json.dumps({k: config.get(k) for k in CONFIG_KEY_FIELDS}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:12]
+
+
+def _new_steps():
+    return [{"n": n, "status": "wait", "seconds": None, "detail": None} for n in range(1, SERVING_STEPS + 1)]
 
 
 class InUse(Exception):
@@ -189,6 +243,10 @@ class AppStore:
                 raise InUse(endpoint_id)
             if self._one("SELECT 1 AS x FROM agentdojo_jobs WHERE endpoint_id=? LIMIT 1", (endpoint_id,)):
                 raise InUse(endpoint_id)  # an AgentDojo job in any status: its rows belong to the endpoint
+            if self._one("SELECT 1 AS x FROM lambda_servings WHERE endpoint_id=? AND status!='ended' LIMIT 1", (endpoint_id,)):
+                raise InUse(endpoint_id)  # a Lambda server still billing, or not known to be gone
+            self._write("DELETE FROM lambda_servings WHERE endpoint_id=?", (endpoint_id,))
+            self._write("DELETE FROM lambda_endpoints WHERE endpoint_id=?", (endpoint_id,))
             self._write("DELETE FROM probes WHERE endpoint_id=?", (endpoint_id,))
             self._write("DELETE FROM endpoints WHERE id=?", (endpoint_id,))
 
@@ -391,3 +449,125 @@ class AppStore:
             for name in ("utility", "security"):
                 r[name] = None if r[name] is None else bool(r[name])
         return rows
+
+    # --- Lambda endpoints, servings and settings ----------------------------------------------------------------
+    @staticmethod
+    def _lambda_config(row):
+        if row is None:
+            return None
+        out = {k: row[k] for k in LAMBDA_COLUMNS}
+        out["generation_config"] = json.loads(row["generation_config"])
+        for k in _LAMBDA_FLAGS:
+            out[k] = bool(row[k])
+        return out
+
+    def add_lambda_endpoint(self, config):
+        """The endpoint for a server config: one per config key. It skips validate_endpoint, the one way to a lambda:// URL."""
+        key = config_key(config)
+        with self.lock:
+            row = self._one("SELECT endpoint_id FROM lambda_endpoints WHERE config_key=?", (key,))
+            if row:
+                return self._lambda_endpoint_row(row["endpoint_id"])
+            ep = {"id": _id("ep_"), "label": "%s (Lambda)" % config["repo"], "call_method": "openai_compatible",
+                  "base_url": LAMBDA_SCHEME + key, "model": config["repo"], "created_at": _now()}
+            values = {k: config[k] for k in LAMBDA_COLUMNS}
+            values["generation_config"] = json.dumps(config["generation_config"], sort_keys=True)
+            for k in _LAMBDA_FLAGS:
+                values[k] = int(bool(values[k]))
+            values.update(endpoint_id=ep["id"], config_key=key, created_at=ep["created_at"])
+            cols = list(values)
+            self.db.execute("INSERT INTO endpoints VALUES (:id, :label, :call_method, :base_url, :model, :created_at)", ep)
+            self.db.execute("INSERT INTO lambda_endpoints (%s) VALUES (%s)" % (", ".join(cols), ", ".join(":" + c for c in cols)),
+                            values)
+            self.db.commit()
+            return self._lambda_endpoint_row(ep["id"])
+
+    def _lambda_endpoint_row(self, endpoint_id):
+        ep = self.endpoint(endpoint_id)
+        return dict(ep, **{"lambda": self.lambda_endpoint(endpoint_id)}) if ep else None
+
+    def lambda_endpoint(self, endpoint_id):
+        return self._lambda_config(self._one("SELECT * FROM lambda_endpoints WHERE endpoint_id=?", (endpoint_id,)))
+
+    @staticmethod
+    def _serving(row):
+        if row is not None:
+            row["steps"] = json.loads(row["steps"])
+            for k in _SERVING_FLAGS:
+                row[k] = None if row[k] is None else bool(row[k])
+        return row
+
+    @staticmethod
+    def _serving_values(fields):
+        unknown = set(fields) - set(SERVING_FIELDS)
+        if unknown:
+            raise ValueError("bad_field")
+        if "status" in fields and fields["status"] not in SERVING_STATUSES:
+            raise ValueError("bad_status")
+        out = dict(fields)
+        if "steps" in out:
+            out["steps"] = json.dumps(out["steps"])
+        for k in _SERVING_FLAGS:
+            if k in out:
+                out[k] = _flag(out[k])
+        return out
+
+    def add_serving(self, endpoint_id, **fields):
+        row = {k: None for k in SERVING_FIELDS}
+        row.update(status="launching", step=0, steps=_new_steps(), terminate_pending=False, watchdog=False)
+        row.update(fields)
+        for k in ("purpose", "instance_type", "region", "price_cents_per_hour"):
+            if row[k] is None:
+                raise ValueError("bad_field")
+        row = self._serving_values(row)
+        row.update(id=_id("sv_"), endpoint_id=endpoint_id, created_at=_now())
+        cols = list(row)
+        self._write("INSERT INTO lambda_servings (%s) VALUES (%s)" % (", ".join(cols), ", ".join(":" + c for c in cols)), row)
+        return self.serving(row["id"])
+
+    def serving(self, serving_id):
+        return self._serving(self._one("SELECT * FROM lambda_servings WHERE id=?", (serving_id,)))
+
+    def servings(self, endpoint_id=None, live=None):
+        where, args = [], []
+        if endpoint_id is not None:
+            where.append("endpoint_id=?")
+            args.append(endpoint_id)
+        if live is not None:
+            where.append("status %s 'ended'" % ("!=" if live else "="))
+        sql = "SELECT * FROM lambda_servings" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY created_at, rowid"
+        return [self._serving(r) for r in self._all(sql, args)]
+
+    def update_serving(self, serving_id, **fields):
+        if not fields:
+            return 0
+        values = self._serving_values(fields)
+        sets = ", ".join("%s=:%s" % (c, c) for c in values)
+        return self._write("UPDATE lambda_servings SET %s WHERE id=:_id" % sets, dict(values, _id=serving_id))
+
+    def lambda_settings(self):
+        out = dict(LAMBDA_DEFAULTS)
+        for r in self._all("SELECT key, value FROM app_settings WHERE key LIKE ?", (_SETTING_PREFIX + "%",)):
+            name = r["key"][len(_SETTING_PREFIX):]
+            if name in out:
+                out[name] = json.loads(r["value"])
+        return out
+
+    def set_lambda_settings(self, patch):
+        for name, value in patch.items():
+            if name == "watchdog":
+                ok = isinstance(value, bool)
+            elif name in _LAMBDA_CHOICES:
+                ok = value in _LAMBDA_CHOICES[name] and not isinstance(value, bool)
+            else:
+                ok = False
+            if not ok:
+                raise ValueError("bad_setting")
+        with self.lock:
+            for name, value in patch.items():
+                self._write("INSERT INTO app_settings (key, value) VALUES (?, ?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_SETTING_PREFIX + name, json.dumps(value)))
+        return self.lambda_settings()
+
+    def probe_active(self, endpoint_id):
+        return self._one("SELECT 1 AS x FROM probes WHERE endpoint_id=? AND status='running' LIMIT 1", (endpoint_id,)) is not None
