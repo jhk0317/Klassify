@@ -17,4 +17,4 @@ dmg를 열고 Klassify를 응용 프로그램 폴더로 끌어다 놓은 뒤, �
 
 ## English
 
-Klassify runs the fixed KLASS prompt-injection benchmark on your own models, with your own keys. Download `arm64` for Apple silicon Macs and `x64` for Intel Macs; macOS 13 or newer is required. The app is signed by the developer and notarized by Apple. Drag it to Applications and open it. Verify the download with `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`.
+Klassify runs the fixed KLASS prompt-injection benchmark on your own models, with your own keys. Download `arm64` for Apple silicon Macs and `x64` for Intel Macs; macOS 13 or newer is required. {{SIGNING_EN}} Drag it to Applications and open it. Verify the download with `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`.

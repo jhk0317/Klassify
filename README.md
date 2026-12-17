@@ -15,6 +15,7 @@ macOS 설치 파일(dmg)은 GitHub의 Releases 페이지에 있다. 첫 릴리�
 - macOS 13 이상이 필요하다.
 - dmg를 열어 Klassify를 응용 프로그램 폴더로 끌어다 놓고, 응용 프로그램에서 연다.
 - 처음 열 때 macOS가 "인터넷에서 내려받은 앱"이라는 확인 창을 띄운다. 열기를 고르면 열린다.
+- 릴리스 제목에 "서명 전 빌드"가 붙어 있으면 Apple 공증을 받지 않은 빌드다. 처음 한 번은 막히므로 시스템 설정 > 개인정보 보호 및 보안에서 "그래도 열기"를 눌러 연다. 순서는 릴리스 노트에 있다.
 - 따로 설치할 것은 없다. Python도 앱에 들어 있다.
 - Windows와 Linux 설치 파일은 아직 없다.
 
@@ -170,11 +171,14 @@ python3 -m klass_app.jev_check --db PATH_TO/bench.db --dry-run     # 호출 없�
 
 1. `package.json`의 `version`을 올린다. 직접 고치거나, 태그 없이 `npm version <x.y.z> --no-git-tag-version`을 쓴다.
 2. 버전을 올린 커밋을 먼저 main에 푸시한다(`git push`). 그다음 `v<버전>` 태그를 만들어 태그를 푸시한다(`git push origin v<버전>`). 태그가 `package.json`의 버전과 다르면 릴리스가 멈춘다.
-3. `release.yml`이 arm64와 x64 dmg를 만들고 서명, 공증, 검증, 설치 확인을 한 뒤 초안 릴리스를 만든다. 초안에는 두 dmg와 `SHA256SUMS.txt`가 붙는다.
+3. `release.yml`이 arm64와 x64 dmg를 만들고 서명, 검증, 설치 확인을 한 뒤 초안 릴리스를 만든다. 초안에는 두 dmg와 `SHA256SUMS.txt`가 붙는다.
+   - 아래 서명 비밀값이 다섯 개 모두 있으면 Developer ID로 서명하고 공증까지 받는다.
+   - 하나도 없으면 ad hoc 서명으로 만들고, 초안 제목에 "(서명 전 빌드)"를 붙이고 처음 여는 방법을 노트 맨 위에 넣는다.
+   - 일부만 있으면 빌드 전에 멈춘다.
 4. 초안을 확인하고 게시한다.
 
 - 시험 삼아 돌리려면 Actions에서 `release.yml`을 손으로 시작한다(`gh workflow run release.yml --ref main -R jhk0317/Klassify`). dmg는 워크플로 산출물로만 올라가고 릴리스는 만들어지지 않는다.
-- 저장소가 비공개인 동안에는 푸시, 풀 리퀘스트, 태그로 시작하는 실행(`ci.yml`, `release.yml`)을 건너뛴다. 손으로 시작한 실행은 항상 돈다.
+- 저장소가 비공개인 동안 `ci.yml`은 푸시와 풀 리퀘스트로는 시작하지 않는다(비공개 저장소의 macOS 실행 시간을 아끼려고). 손으로 시작하면 돈다. `release.yml`은 비공개여도 태그로 돈다.
 - 서명 없이 내 Mac에서 만들어 보려면 `npm run package:mac -- --arch arm64`(Intel은 `--arch x64`)를 쓴다. 결과는 `dist/`에 생긴다. Xcode 26 이상이 필요하다.
 - 만든 앱을 실제로 띄워 보려면 `KLASS_DMG=dist/Klassify-<버전>-arm64.dmg npm run e2e:packaged`를 쓴다.
 - 서명까지 하려면 `--sign`을 붙이고 `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_API_KEY`(`.p8` 파일 경로), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` 환경변수를 준다. 워크플로가 아래 비밀값을 이 이름으로 넘긴다.

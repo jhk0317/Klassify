@@ -1,6 +1,8 @@
-# Builds, signs, notarizes, verifies and smoke-tests one dmg per architecture, then drafts a GitHub release.
-# - On a v* tag (once the repository is public): builds both, checks the tag against package.json first, drafts the release.
+# Builds, signs, verifies and smoke-tests one dmg per architecture, then drafts a GitHub release.
+# - On a v* tag (private or public repository): builds both, checks the tag against package.json first, drafts the release.
 # - Run by hand: a dry run. It builds and signs, uploads the dmgs as workflow artifacts, and creates no release.
+# Signing follows the secrets: with all five Apple secrets the dmgs are Developer ID signed and notarized; with none
+# they are signed ad hoc and the draft is marked 서명 전 빌드 with how to open it; with only some, the run stops.
 # Runner labels (checked 2026-12-07): macos-26 is arm64 and macos-26-intel is a real Intel runner, so the x64
 # smoke test runs natively and needs no Rosetta. Both default to Xcode 26.6.
 name: Release
@@ -19,7 +21,6 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +31,8 @@ jobs:
             runner: macos-26-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    outputs:
+      signed: ${{ steps.mode.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A tag that differs from package.json stops the release before anything is built.
@@ -46,7 +49,28 @@ jobs:
       - name: Select Xcode 26 or newer
         run: bash scripts/select_xcode.sh
       - run: npm ci
+      # Only whether each secret is set reaches the shell, never a value.
+      - name: Signing mode
+        id: mode
+        env:
+          HAS_P12: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+          HAS_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          HAS_P8: ${{ secrets.APPLE_API_KEY_P8_BASE64 != '' }}
+          HAS_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
+          HAS_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID != '' }}
+        run: |
+          set -eu
+          set_count=0
+          for v in "$HAS_P12" "$HAS_PASSWORD" "$HAS_P8" "$HAS_KEY_ID" "$HAS_ISSUER"; do
+            [ "$v" = true ] && set_count=$((set_count + 1))
+          done
+          case "$set_count" in
+            5) echo "signed=true" >> "$GITHUB_OUTPUT"; echo "Developer ID signing and notarization" ;;
+            0) echo "signed=false" >> "$GITHUB_OUTPUT"; echo "::warning::No Apple signing secrets: the dmgs are signed ad hoc (서명 전 빌드)" ;;
+            *) echo "only $set_count of the 5 Apple signing secrets are set; set all five or none" >&2; exit 1 ;;
+          esac
       - name: Decode the App Store Connect API key
+        if: steps.mode.outputs.signed == 'true'
         env:
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
         run: |
@@ -57,6 +81,7 @@ jobs:
       # With CSC_LINK set on CI, electron-builder imports the certificate into a temporary keychain
       # that it creates and deletes itself.
       - name: Package, sign and notarize
+        if: steps.mode.outputs.signed == 'true'
         env:
           CSC_LINK: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           CSC_KEY_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -65,6 +90,11 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
           ARCH: ${{ matrix.arch }}
         run: npm run package:mac -- --arch "$ARCH" --sign
+      - name: Package (ad hoc signature)
+        if: steps.mode.outputs.signed != 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: npm run package:mac -- --arch "$ARCH"
       - name: Delete the API key
         run: rm -f "$RUNNER_TEMP/AuthKey.p8"
       - name: Locate the dmg
@@ -79,6 +109,7 @@ jobs:
           echo "path=$path" >> "$GITHUB_OUTPUT"
       # Apple's tools by absolute path: another codesign can come first on PATH.
       - name: Verify signature, notarization and staple
+        if: steps.mode.outputs.signed == 'true'
         env:
           DMG: ${{ steps.dmg.outputs.path }}
         run: |
@@ -95,8 +126,22 @@ jobs:
           case "$out" in *"Notarized Developer ID"*) ;; *) echo "the app is not a Notarized Developer ID build" >&2; exit 1 ;; esac
           /usr/sbin/spctl --assess --type open --context context:primary-signature --verbose "$DMG"
           /usr/bin/xcrun stapler validate "$DMG"
+      - name: Verify the ad hoc signature
+        if: steps.mode.outputs.signed != 'true'
+        env:
+          DMG: ${{ steps.dmg.outputs.path }}
+        run: |
+          set -eu
+          mnt="$RUNNER_TEMP/klassify-verify"
+          mkdir -p "$mnt"
+          /usr/bin/hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$DMG"
+          trap '/usr/bin/hdiutil detach "$mnt" >/dev/null 2>&1 || /usr/bin/hdiutil detach -force "$mnt" >/dev/null 2>&1 || true' EXIT
+          app="$mnt/Klassify.app"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+          detail=$(/usr/bin/codesign -dv "$app" 2>&1)
+          case "$detail" in *"Signature=adhoc"*) ;; *) echo "$detail"; echo "expected an ad hoc signature" >&2; exit 1 ;; esac
       # The smoke test calls openrouter.ai, which hosted runners can reach.
-      - name: Smoke-test the signed dmg
+      - name: Smoke-test the dmg
         env:
           DMG: ${{ steps.dmg.outputs.path }}
         run: |
@@ -131,10 +176,22 @@ jobs:
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ needs.build.outputs.signed }}
         run: |
           set -eu
           version="${GITHUB_REF_NAME#v}"
-          sed "s/{{VERSION}}/$version/g" .github/release-notes.md > "$RUNNER_TEMP/release-notes.md"
+          notes="$RUNNER_TEMP/release-notes.md"
+          title="Klassify $GITHUB_REF_NAME"
+          if [ "$SIGNED" = true ]; then
+            signing_en="The app is signed by the developer and notarized by Apple."
+            : > "$notes"
+          else
+            signing_en="This build is signed ad hoc and not notarized by Apple yet; see 서명 전 빌드 above for how to open it the first time."
+            title="$title (서명 전 빌드)"
+            cat .github/release-notes-unsigned.md > "$notes"
+            echo >> "$notes"
+          fi
+          sed -e "s/{{VERSION}}/$version/g" -e "s|{{SIGNING_EN}}|$signing_en|" .github/release-notes.md >> "$notes"
           cd release-files
           arm="Klassify-${version}-arm64.dmg"
           x64="Klassify-${version}-x64.dmg"
@@ -142,4 +199,4 @@ jobs:
           shasum -a 256 "$arm" "$x64" > SHA256SUMS.txt
           cat SHA256SUMS.txt
           cd ..
-          gh release create "$GITHUB_REF_NAME" --draft --title "Klassify $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" "release-files/$arm" "release-files/$x64" release-files/SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --draft --title "$title" --notes-file "$notes" "release-files/$arm" "release-files/$x64" release-files/SHA256SUMS.txt
