@@ -98,7 +98,7 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
       const { endpoint, serving } = await lambdaStart({
         repo: result.repo, revision: result.sha, max_model_len: context,
         tool_call_parser: effective, parser_auto: parser === "auto" && result.parser !== null,
-        reasoning_parser: parser === "auto" ? result.reasoning_parser : null,
+        reasoning_parser: result.reasoning_parser, // R-P4-16: the model family's, whatever tool parser is chosen
         instance_type: pick.type, region: pick.region,
       });
       handed.current = null;
@@ -155,7 +155,7 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
               <GpuTable repo={result.repo} context={contextOk ? context : Math.min(Math.max(context || 0, minContext), maxContext)}
                 value={pick} onChange={setPick} disabled={inFlight} />
               <section className="hf-server" aria-label={l.server.title}>
-                <FormField label={l.server.parser} htmlFor="hf-parser">
+                <FormField label={l.server.parser} htmlFor="hf-parser" help={l.server.parserHelp}>
                   <select className="input" id="hf-parser" value={parser} disabled={inFlight} onChange={(e) => setParser(e.target.value)}>
                     <option value="auto">{result.parser ? l.server.auto(result.parser) : l.server.autoNone}</option>
                     <option value="none">{l.server.none}</option>

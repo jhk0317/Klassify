@@ -59,7 +59,7 @@ const calls = (api: ReturnType<typeof vi.fn>, method: string, prefix: string) =>
   api.mock.calls.filter((c) => c[0] === method && String(c[1]).startsWith(prefix));
 
 async function check(repo = "acme/tiny-chat") {
-  fireEvent.change(await screen.findByLabelText("저장소"), { target: { value: repo } });
+  fireEvent.change(await screen.findByLabelText("저장소 이름"), { target: { value: repo } });
   fireEvent.click(screen.getByRole("button", { name: "점검" }));
 }
 async function launch() {
@@ -80,7 +80,7 @@ describe("HfPanel", () => {
     const found = within(screen.getByRole("region", { name: "점검 결과" }));
     expect(found.getByText("hermes")).toBeInTheDocument();
     expect(found.getByText("3.1 GB")).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "hermes (자동)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "hermes, 자동으로 고름" })).toBeInTheDocument();
     expect(calls(api, "POST", "/v1/lambda/check")[0][2]).toEqual({ repo: "acme/tiny-chat" });
   });
 
@@ -138,17 +138,31 @@ describe("HfPanel", () => {
     });
   });
 
-  it("a changed parser is not auto", async () => {
-    const { lambdaStart } = setup();
+  it("a changed parser is not auto and keeps the check's reasoning parser (R-P4-16)", async () => {
+    const { lambdaStart } = setup({ check: { ...CHECK, reasoning_parser: "qwen3" } });
     render(<HfPanel onProbe={vi.fn()} />);
     await check();
     await screen.findByRole("button", { name: "띄우고 확인" });
-    fireEvent.change(screen.getByLabelText("tool-call parser"), { target: { value: "mistral" } });
+    fireEvent.change(screen.getByLabelText("vLLM tool-call parser"), { target: { value: "mistral" } });
     fireEvent.change(screen.getByLabelText("컨텍스트 길이"), { target: { value: "16000" } });
     await waitFor(() => expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).toBeChecked());
     fireEvent.click(screen.getByRole("button", { name: "띄우고 확인" }));
     await waitFor(() => expect(lambdaStart).toHaveBeenCalled());
-    expect(lambdaStart).toHaveBeenCalledWith(expect.objectContaining({ tool_call_parser: "mistral", parser_auto: false, max_model_len: 16000 }));
+    expect(lambdaStart).toHaveBeenCalledWith(expect.objectContaining({ tool_call_parser: "mistral", parser_auto: false, reasoning_parser: "qwen3", max_model_len: 16000 }));
+  });
+
+  it("with no parser picked by the check, auto means none and the launch goes out without one", async () => {
+    const { lambdaStart } = setup({ check: { ...CHECK, parser: null, reasoning_parser: null, warnings: ["no_parser"] } });
+    render(<HfPanel onProbe={vi.fn()} />);
+    await check();
+    await screen.findByRole("button", { name: "띄우고 확인" });
+    expect(screen.getByLabelText("vLLM tool-call parser")).toHaveValue("auto");
+    expect(screen.getByRole("option", { name: "자동으로 고르지 못함" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "mistral" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).toBeChecked());
+    fireEvent.click(screen.getByRole("button", { name: "띄우고 확인" }));
+    await waitFor(() => expect(lambdaStart).toHaveBeenCalled());
+    expect(lambdaStart).toHaveBeenCalledWith(expect.objectContaining({ tool_call_parser: null, parser_auto: false, reasoning_parser: null }));
   });
 
   it("shows a context outside the bounds as unusable", async () => {
@@ -316,7 +330,7 @@ describe("HfPanel", () => {
     window.location.hash = "#/experiments/exp_x/1";
     render(<HfPanel onProbe={vi.fn()} />);
     expect(await screen.findByText("Lambda 키가 없어 지금은 쓸 수 없습니다.")).toBeInTheDocument();
-    expect(screen.queryByLabelText("저장소")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("저장소 이름")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "설정에서 넣기" }));
     expect(window.location.hash).toBe("#/settings");
   });

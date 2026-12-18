@@ -22,7 +22,7 @@ export function RepoCheck({ busy, result, error, onCheck }: {
   return (
     <>
       <form className="hf-repo" onSubmit={submit}>
-        <FormField label={c.repo.label} htmlFor="hf-repo">
+        <FormField label={c.repo.label} htmlFor="hf-repo" help={c.repo.help}>
           <div className="connect-row">
             <input className="input" id="hf-repo" value={repo} placeholder={c.repo.placeholder} autoComplete="off" spellCheck={false}
               onChange={(e) => setRepo(e.target.value)} />
