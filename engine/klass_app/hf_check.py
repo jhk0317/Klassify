@@ -147,6 +147,15 @@ def _first(config: dict, *keys):
     return None
 
 
+# vLLM's own order of keys for a model's maximum length (R-P4-18).
+MAX_CONTEXT_KEYS = ("max_position_embeddings", "n_positions", "max_seq_len", "seq_length", "model_max_length",
+                    "max_sequence_length", "max_seq_length", "seq_len")
+
+
+def max_context_of(config: dict):
+    return _first(config, *MAX_CONTEXT_KEYS)
+
+
 def check(repo: str, token: Optional[str], *, min_context: int) -> dict:
     quoted = urllib.parse.quote(repo, safe="/")
     api_path = "/api/models/" + quoted + "?blobs=true"
@@ -222,13 +231,15 @@ def check(repo: str, token: Optional[str], *, min_context: int) -> dict:
     head_dim = _first(config, "head_dim")
     if head_dim is None and heads and _first(config, "hidden_size"):
         head_dim = _first(config, "hidden_size") // heads
-    max_context = _first(config, "max_position_embeddings", "max_seq_len", "seq_length")
+    max_context = max_context_of(config)
     quant = (config.get("quantization_config") or {}).get("quant_method")
     parser, reasoning = pick_parser(template, model_type, repo)
     tools = bool(template and "tools" in template)
     if config.get("auto_map"):
         blocks.append("remote_code")
-    if max_context is not None and max_context < min_context:
+    if max_context is None:
+        blocks.append("no_max_context")  # vLLM would fall back to 2048 tokens
+    elif max_context < min_context:
         blocks.append("context_too_short")
     if None in (layers, heads, kv_heads, head_dim):
         blocks.append("unknown_shape")
@@ -281,7 +292,7 @@ def fit(model: dict, gpu: dict, *, context: int) -> dict:
     """Whether the model's bf16 weights, a KV cache for CONCURRENT runs at once and some overhead fit the GPUs."""
     have = int(gpu["gpus"] * gpu["gpu_memory_gb"] * GIB * UTILIZATION)
     w = int(model["weights_bytes"])
-    need = w + _kv(model, CONCURRENT * min(context, FIT_CONTEXT_CAP)) + _overhead(w)
+    need = w + _kv(model, max(context, CONCURRENT * min(context, FIT_CONTEXT_CAP))) + _overhead(w)  # vLLM must hold one full max_model_len
     tight = w + _kv(model, context) + _overhead(w)
     out = {"verdict": "no", "why": None, "need_bytes": need, "have_bytes": have}
     if model.get("kv_bytes_per_token") is None or model.get("attention_heads") is None:

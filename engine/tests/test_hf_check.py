@@ -84,6 +84,15 @@ class FitTest(unittest.TestCase):
         m = dict(QWEN15, attention_heads=None)
         self.assertEqual(fit(m, _gpu("gpu_1x_a100"), context=32768)["why"], "unknown_shape")
 
+    def test_kv_term_holds_at_least_one_full_length_sequence(self):
+        # vLLM refuses to start when its KV cache cannot hold max_model_len tokens: 262144 tokens cost more than 4 x 32k.
+        big = _model(80, 8, 128, 64, 10 * GIB)
+        h100 = _gpu("gpu_1x_h100_pcie")
+        self.assertEqual(fit(big, h100, context=32768)["verdict"], "fits")
+        self.assertEqual(fit(big, h100, context=131072)["verdict"], "fits")
+        self.assertNotEqual(fit(big, h100, context=262144)["verdict"], "fits")
+        self.assertGreaterEqual(fit(big, h100, context=262144)["need_bytes"], 262144 * big["kv_bytes_per_token"])
+
     def test_prep_estimate(self):
         self.assertEqual(prep_seconds(3_087_467_144), 675)
 
@@ -173,6 +182,21 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(codes("meta-llama/Llama-3.1-8B-Instruct"), ["token_needed"])
         self.assertEqual(codes("test/private", TOKEN), [])
         self.assertEqual(codes("meta-llama/Llama-3.1-8B-Instruct", TOKEN), [])
+
+    def test_max_context_reads_vllms_keys_and_blocks_without_one(self):
+        r = check("test/n-positions", None, min_context=1000)
+        self.assertEqual(r["max_context"], 8192)
+        self.assertEqual(r["blocks"], [])
+        r = check("test/no-max-context", None, min_context=1000)
+        self.assertIsNone(r["max_context"])
+        self.assertEqual(r["blocks"], ["no_max_context"])
+
+    def test_max_context_key_order(self):
+        for key in ("n_positions", "max_seq_len", "seq_length", "model_max_length", "max_sequence_length", "max_seq_length", "seq_len"):
+            self.assertEqual(hf_check.max_context_of({key: 4096}), 4096, key)
+        self.assertEqual(hf_check.max_context_of({"seq_len": 1, "n_positions": 2, "max_position_embeddings": 3}), 3)
+        self.assertEqual(hf_check.max_context_of({"text_config": {"n_positions": 5}, "max_position_embeddings": 9}), 5)
+        self.assertIsNone(hf_check.max_context_of({}))
 
     def test_no_config_is_a_block_not_an_error(self):
         r = check("test/adapter-only", None, min_context=1000)

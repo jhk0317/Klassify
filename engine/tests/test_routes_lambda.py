@@ -138,6 +138,15 @@ class FlowTest(RoutesBase):
         reads = [c for c in self.fakes.lambda_calls() if c["path"] == "/instance-types"]
         self.assertEqual(len(reads), 1)
 
+    def test_types_without_max_model_len_default_to_the_models_max_context(self):
+        # a 262144-token model: its default length does not fit 4 x 32k worth of cache on one H100 (R-P4-17)
+        self.mgr.checks["big/long"] = {"repo": "big/long", "weights_bytes": 10 * 2**30, "kv_bytes_per_token": 327_680,
+                                       "attention_heads": 64, "kv_heads": 8, "max_context": 262_144}
+        fits = lambda q: next(t for t in self.call("GET", "/v1/lambda/types?repo=big%2Flong" + q)[1]["types"]
+                              if t["name"] == "gpu_1x_h100_pcie")["fit"]
+        self.assertEqual(fits("&max_model_len=32768"), "fits")
+        self.assertNotEqual(fits(""), "fits")
+
     def test_types_refusals(self):
         self.assertEqual(self.call("GET", "/v1/lambda/types?repo=%s" % quote(REPO)),
                          (400, {"error": "check_first"}))

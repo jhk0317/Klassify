@@ -136,7 +136,7 @@ def get_types(ctx, params, query, body):
             return _error(400, "check_first")
         try:
             context = int(query["max_model_len"]) if query.get("max_model_len") else \
-                min(check["max_context"] or 0, hf_check.FIT_CONTEXT_CAP)
+                check["max_context"] or 0
         except ValueError:
             raise ValueError("max_model_len_required")
         model, weights = check, check["weights_bytes"]
