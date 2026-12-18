@@ -35,14 +35,14 @@ const serving = (over: Partial<ServingView> = {}): ServingView => ({
 });
 const ENDPOINT = { id: "ep_l1", label: "acme/tiny-chat", call_method: "openai_compatible", base_url: "http://127.0.0.1:41000/v1", model: "acme/tiny-chat" };
 
-interface Setup { check?: HfCheck | { error: string; status: number }; start?: unknown; status?: () => unknown; probe?: unknown }
+interface Setup { types?: () => unknown; check?: HfCheck | { error: string; status: number }; start?: unknown; status?: () => unknown; probe?: unknown }
 function setup(o: Setup = {}) {
   const api = vi.fn(async (method: string, path: string, _body?: unknown): Promise<{ status: number; json: unknown }> => {
     if (path === "/v1/lambda/check") {
       const c = o.check ?? CHECK;
       return "error" in c ? { status: c.status, json: { error: c.error } } : { status: 200, json: c };
     }
-    if (path.startsWith("/v1/lambda/types")) return { status: 200, json: TYPES };
+    if (path.startsWith("/v1/lambda/types")) return { status: 200, json: o.types?.() ?? TYPES };
     if (path === "/v1/lambda") return { status: 200, json: o.status?.() ?? { servings: [] } };
     if (path === "/v1/lambda/servings/sv_1/retry") return { status: 200, json: serving({ state: "preparing", steps: steps("done", "done", "done", "run") }) };
     if (method === "DELETE" && path === "/v1/lambda/servings/sv_1") return { status: 200, json: { serving: serving({ state: "ended" }) } };
@@ -80,6 +80,8 @@ describe("HfPanel", () => {
     const found = within(screen.getByRole("region", { name: "점검 결과" }));
     expect(found.getByText("hermes")).toBeInTheDocument();
     expect(found.getByText("3.1 GB")).toBeInTheDocument();
+    expect(found.getByText("chat template 도구 처리")).toBeInTheDocument();
+    expect(found.getByText("32,768 토큰")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "hermes, 자동으로 고름" })).toBeInTheDocument();
     expect(calls(api, "POST", "/v1/lambda/check")[0][2]).toEqual({ repo: "acme/tiny-chat" });
   });
@@ -124,11 +126,11 @@ describe("HfPanel", () => {
   it("launch calls lambdaStart with the chosen type and region", async () => {
     const { lambdaStart } = setup();
     render(<HfPanel onProbe={vi.fn()} />);
-    expect(screen.queryByText("누르면 바로 과금이 시작됩니다")).not.toBeInTheDocument();
+    expect(screen.queryByText(/누르면 바로 과금이 시작됩니다/)).not.toBeInTheDocument();
     await check();
     await screen.findByRole("button", { name: "띄우고 확인" });
-    expect(screen.getByText("누르면 바로 과금이 시작됩니다")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).toBeChecked());
+    expect(screen.getByText("누르면 바로 과금이 시작됩니다. 1× A6000 48 GB, 시간당 $1.09")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("지역"), { target: { value: "us-east-1" } });
     fireEvent.click(screen.getByRole("button", { name: "띄우고 확인" }));
     await waitFor(() => expect(lambdaStart).toHaveBeenCalledTimes(1));
@@ -322,6 +324,114 @@ describe("HfPanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "그대로 추가" }));
     await waitFor(() => expect(calls(api, "POST", "/v1/experiments/exp_x/models")).toHaveLength(1));
     expect(calls(api, "POST", "/v1/experiments/exp_x/models")[0][2]).toEqual({ endpoint_id: "ep_l1", accepted_with_failure: true });
+  });
+
+  it("a serving that drops out of the poll is shown as ended and the form is usable again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const live = serving({ state: "ready", step: 7, steps: steps("done", "done", "done", "done", "done", "done", "done") });
+    let n = 0;
+    setup({ status: () => ({ servings: n++ === 1 ? [live] : [] }) }); // read 0 is the mount, 1 the first poll after the launch
+    render(<LambdaStatusProvider><HfPanel onProbe={vi.fn()} /></LambdaStatusProvider>);
+    await launch();
+    expect(await screen.findByRole("list", { name: "GPU 준비" })).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(5000); }); // the poll lists it
+    expect(await screen.findByText("켜졌습니다 · 시간당 $1.09")).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(5000); }); // and then no longer
+    expect(await screen.findByText("이 인스턴스는 꺼졌습니다. 다시 띄우려면 GPU를 고르고 띄우세요.")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "GPU 준비" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "중단" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "띄우고 확인" })).toBeEnabled();
+  });
+
+  it("a launching serving that the poll never returned keeps its launch view", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    setup({ status: () => ({ servings: [] }) });
+    render(<LambdaStatusProvider><HfPanel onProbe={vi.fn()} /></LambdaStatusProvider>);
+    await launch();
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(screen.getByRole("list", { name: "GPU 준비" })).toBeInTheDocument();
+  });
+
+  const A100 = type({ name: "gpu_1x_a100", gpu: "A100 SXM4", gpu_memory_gb: 40, price_cents_per_hour: 129, regions: ["us-west-2"], default: false });
+  const two = (first: Partial<LambdaType> = {}) => ({ types: [type(first), A100], fetched_at: "x" });
+
+  it("a pick the user made survives a refresh while it stays usable, and the default does not take it back", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    setup({ types: () => two() });
+    render(<HfPanel onProbe={vi.fn()} />);
+    await check();
+    const a100 = await screen.findByRole("radio", { name: /gpu_1x_a100/ });
+    await waitFor(() => expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).toBeChecked());
+    fireEvent.click(a100);
+    expect(a100).toBeChecked();
+    expect(screen.getByText("누르면 바로 과금이 시작됩니다. 1× A100 SXM4 40 GB, 시간당 $1.29")).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    await waitFor(() => expect(screen.getByRole("radio", { name: /gpu_1x_a100/ })).toBeChecked());
+  });
+
+  it("a pick that stops being usable is cleared with a line, never replaced", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let soldOut = false;
+    setup({ types: () => (soldOut
+      ? { types: [type({}), { ...A100, regions: [], fit: "fits" as const }], fetched_at: "x" }
+      : two()) });
+    render(<HfPanel onProbe={vi.fn()} />);
+    await check();
+    fireEvent.click(await screen.findByRole("radio", { name: /gpu_1x_a100/ }));
+    soldOut = true;
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(await screen.findByText("고른 GPU(gpu_1x_a100)는 지금 쓸 수 없습니다. 다른 GPU를 고르세요.")).toHaveClass("sig");
+    expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "띄우고 확인" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: /gpu_1x_a6000/ }));
+    expect(screen.queryByText(/는 지금 쓸 수 없습니다/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "띄우고 확인" })).toBeEnabled();
+  });
+
+  it("the context defaults to the model's own maximum", async () => {
+    const { api } = setup({ check: { ...CHECK, max_context: 131072 } });
+    render(<HfPanel onProbe={vi.fn()} />);
+    await check();
+    await screen.findByRole("button", { name: "띄우고 확인" });
+    expect(screen.getByLabelText("컨텍스트 길이")).toHaveValue("131072");
+    await waitFor(() => expect(calls(api, "GET", "/v1/lambda/types")[0][1]).toContain("max_model_len=131072"));
+  });
+
+  it("no_capacity at launch re-reads the table and leaves it usable", async () => {
+    const { api, lambdaStart } = setup();
+    lambdaStart.mockRejectedValueOnce(new Error("no_capacity"));
+    render(<HfPanel onProbe={vi.fn()} />);
+    await launch();
+    await screen.findByRole("alert");
+    const before = calls(api, "GET", "/v1/lambda/types").length;
+    await waitFor(() => expect(calls(api, "GET", "/v1/lambda/types").length).toBeGreaterThan(before - 1));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).toBeEnabled());
+    expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).toBeChecked();
+    expect(screen.getByRole("button", { name: "띄우고 확인" })).toBeEnabled();
+  });
+
+  it("a step-1 no_capacity failure returns to the table, re-read and usable", async () => {
+    const failed = serving({ state: "failed", step: 1, reason: "no_capacity", steps: steps("fail") });
+    const { api } = setup({ start: { endpoint: ENDPOINT, serving: failed } });
+    render(<HfPanel onProbe={vi.fn()} />);
+    await launch();
+    const reads = () => calls(api, "GET", "/v1/lambda/types").length;
+    const first = reads();
+    expect(await screen.findByText("이 지역에 지금 남은 GPU가 없습니다. 다른 지역이나 종류를 고르세요.")).toBeInTheDocument();
+    await waitFor(() => expect(reads()).toBeGreaterThan(first));
+    expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "띄우고 확인" })).toBeEnabled();
+  });
+
+  it("each step says what it does, and a long step shows minutes and seconds", async () => {
+    const s = steps("done", "done", "run");
+    s[0] = { ...s[0], seconds: 70 };
+    setup({ start: { endpoint: ENDPOINT, serving: serving({ steps: s }) } });
+    render(<HfPanel onProbe={vi.fn()} />);
+    await launch();
+    expect(await screen.findByText("앱이 만든 SSH 키를 Lambda에 등록하고 인스턴스를 만듭니다.")).toBeInTheDocument();
+    expect(screen.getByText("1분 10초")).toBeInTheDocument();
+    expect(screen.getByText("다 받으면 인스턴스에서 Hugging Face 토큰을 지웁니다.")).toBeInTheDocument();
   });
 
   it("without a Lambda key it shows the key row and the way to Settings", async () => {

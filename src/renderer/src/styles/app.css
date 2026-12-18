@@ -341,3 +341,4 @@ a.hd-item:not(.hd-cur):hover { color: var(--ink); }
 .gpus-table input[type="radio"] { width: 18px; height: 18px; margin: 0; accent-color: var(--ink); }
 .hf-server { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 24px; }
 .hf-launch { display: flex; flex-direction: column; gap: 8px; }
+.chk .step-line { flex: 1 0 100%; }

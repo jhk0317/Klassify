@@ -7,7 +7,7 @@ import {
 import ko from "../copy/ko";
 import { dollars, reasonText } from "../lambda/lines";
 import { useLambdaStatus } from "../lambda/LambdaStatus";
-import type { HfCheck, ServingView } from "../lambda/types";
+import type { HfCheck, LambdaType, ServingView } from "../lambda/types";
 import { navigate } from "../routes";
 import { Button } from "../ui/Button";
 import { FormField } from "../ui/FormField";
@@ -25,7 +25,8 @@ const DEFAULT_CONTEXT = 32768; // the engine's FIT_CONTEXT_CAP
 /** The code of an error: an engine error's own, or the last word of what an IPC call threw. */
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : String((e as Error)?.message ?? "").split(/:\s*/).pop() ?? "");
 
-interface Followed { endpoint: Endpoint; servingId: string | null; last: ServingView | null }
+/** `seen`: the status poll has returned this serving at least once, so its absence later means it ended. */
+interface Followed { endpoint: Endpoint; servingId: string | null; last: ServingView | null; seen: boolean }
 
 /** The Hugging Face → Lambda path: check a repository, pick a GPU, launch, follow the seven steps, then the tool-call check. */
 export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Probe) => void }) {
@@ -41,6 +42,11 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
   const [followed, setFollowed] = useState<Followed | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [types, setTypes] = useState<LambdaType[]>([]);
+  const [refresh, setRefresh] = useState(0);
+  const [checkId, setCheckId] = useState(0);
+  const [ended, setEnded] = useState(false);
+  const reread = useRef<string | null>(null);
   const handed = useRef<string | null>(null);
   const status = useLambdaStatus();
 
@@ -50,9 +56,31 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
 
   // The serving to show: the status poll's, found by id (or by endpoint while lambdaStart gave none), else the last one seen.
   const live = status?.servings ?? [];
-  const view: ServingView | null = followed
-    ? live.find((s) => s.id === followed.servingId) ?? (followed.servingId === null ? live.find((s) => s.endpoint_id === followed.endpoint.id) : undefined) ?? followed.last
-    : null;
+  const polled = followed
+    ? live.find((s) => s.id === followed.servingId) ?? (followed.servingId === null ? live.find((s) => s.endpoint_id === followed.endpoint.id) : undefined)
+    : undefined;
+  const view: ServingView | null = followed ? polled ?? followed.last : null;
+
+  // The poll lists only live servings: keep what it returns, and treat one it returned before and no longer lists as ended.
+  useEffect(() => {
+    if (!followed || !status || !Array.isArray(status.servings)) return;
+    if (polled) {
+      if (polled !== followed.last || !followed.seen) setFollowed({ ...followed, servingId: polled.id, last: polled, seen: true });
+    } else if (followed.seen) {
+      setFollowed(null);
+      setEnded(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  // A serving that failed at step 1 holds no instance: back to the table, read again (spec 5.3).
+  const noInstance = view?.state === "failed" && view.steps[0]?.status === "fail";
+  useEffect(() => {
+    if (noInstance && view && reread.current !== view.id) {
+      reread.current = view.id;
+      setRefresh((n) => n + 1);
+    }
+  }, [noInstance, view]);
 
   const probeId = view?.probe_id ?? null;
   useEffect(() => {
@@ -72,7 +100,8 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
       setResult(r);
       setParser("auto");
       setPick(null);
-      setContextText(String(Math.min(r.max_context ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT)));
+      setCheckId((n) => n + 1);
+      setContextText(String(r.max_context ?? DEFAULT_CONTEXT)); // the model's own maximum (spec 5.2)
     } catch (e) {
       setResult(null);
       setCheckError(reasonText(codeOf(e)));
@@ -87,13 +116,15 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
   const contextOk = context >= minContext && context <= maxContext;
   const launchable = !!result?.sha && result.blocks.length === 0;
   const effective = !result ? null : parser === "auto" ? result.parser : parser === "none" ? null : parser;
-  const inFlight = !!followed && view?.state !== "ready";
+  const chosenType = pick ? types.find((t) => t.name === pick.type) : undefined;
+  const inFlight = !!followed && view?.state !== "ready" && !noInstance;
 
   async function launch() {
     if (!result?.sha || !pick || !contextOk) return;
     setStarting(true);
     setLaunchError(null);
     setActionError(null);
+    setEnded(false);
     try {
       const { endpoint, serving } = await lambdaStart({
         repo: result.repo, revision: result.sha, max_model_len: context,
@@ -103,9 +134,11 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
       });
       handed.current = null;
       // A null serving: the engine was between reserving the launch and writing its row; the status poll supplies it.
-      setFollowed({ endpoint, servingId: serving?.id ?? null, last: serving });
+      setFollowed({ endpoint, servingId: serving?.id ?? null, last: serving, seen: false });
     } catch (e) {
-      setLaunchError(l.launch.failed(reasonText(codeOf(e))));
+      const code = codeOf(e);
+      setLaunchError(l.launch.failed(reasonText(code)));
+      if (code === "no_capacity") setRefresh((n) => n + 1); // back to the table, read again
     } finally {
       setStarting(false);
     }
@@ -127,7 +160,7 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
   const end = () => act(async () => { await lambdaServingStop(view!.id); setFollowed(null); });
   const retry = () => act(async () => {
     const next = await lambdaServingRetry(view!.id);
-    setFollowed((f) => f && { ...f, servingId: next.id, last: next });
+    setFollowed((f) => f && { ...f, servingId: next.id, last: next, seen: false });
   });
 
   return (
@@ -152,7 +185,7 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
           <RepoCheck busy={checking} result={result} error={checkError} onCheck={runCheck} />
           {result && launchable && (
             <>
-              <GpuTable repo={result.repo} context={contextOk ? context : Math.min(Math.max(context || 0, minContext), maxContext)}
+              <GpuTable key={checkId} repo={result.repo} onTypes={setTypes} refresh={refresh} context={contextOk ? context : Math.min(Math.max(context || 0, minContext), maxContext)}
                 value={pick} onChange={setPick} disabled={inFlight} />
               <section className="hf-server" aria-label={l.server.title}>
                 <FormField label={l.server.parser} htmlFor="hf-parser" help={l.server.parserHelp}>
@@ -175,12 +208,13 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
                     {starting ? l.launch.starting : l.launch.button}
                   </Button>
                 </div>
-                <p className="small strong">{l.launch.bill}</p>
+                <p className="small strong">{chosenType ? l.launch.billLine(`${chosenType.gpus}× ${chosenType.gpu} ${chosenType.gpu_memory_gb} GB`, chosenType.price_cents_per_hour === null ? "-" : dollars(chosenType.price_cents_per_hour)) : l.launch.bill}</p>
                 <p className="cap">{l.launch.tunnel}</p>
               </div>
               {launchError && <p className="sig" role="alert">{launchError}</p>}
             </>
           )}
+          {ended && !followed && <p className="small" role="status">{l.progress.ended}</p>}
           {followed && (
             <ServingSteps view={view} busy={busy} error={actionError} onStop={end} onRetry={retry} onTerminate={end} />
           )}

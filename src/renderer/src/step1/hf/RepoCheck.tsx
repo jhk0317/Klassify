@@ -46,7 +46,7 @@ function Result({ result: r }: { result: HfCheck }) {
           <SettingRow name={c.result.dtype}><span>{r.dtype === "bfloat16" ? "bf16" : r.dtype ?? "-"}{r.quantization ? ` (${r.quantization})` : ""}</span></SettingRow>
           <SettingRow name={c.result.files}><span>{c.result.filesCount(r.safetensors_files)}</span></SettingRow>
           <SettingRow name={c.result.architecture}><span>{r.architectures.join(", ") || r.model_type || "-"}</span></SettingRow>
-          <SettingRow name={c.result.context}><span>{r.max_context === null ? "-" : r.max_context.toLocaleString("en-US")}</span></SettingRow>
+          <SettingRow name={c.result.context}><span>{r.max_context === null ? "-" : c.result.tokens(r.max_context)}</span></SettingRow>
           <SettingRow name={c.result.access}><span>{r.private ? c.result.private : c.result.public}</span></SettingRow>
           <SettingRow name={c.result.tools}><span>{r.tools_in_template ? c.result.toolsYes : c.result.toolsNo}</span></SettingRow>
           <SettingRow name={c.result.rev}><span className="code">rev {r.short_sha}</span></SettingRow>

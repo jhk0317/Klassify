@@ -8,7 +8,7 @@ import { StatusMark, type Tone } from "../../ui/StatusMark";
 const c = ko.lambda.progress;
 const TONE: Record<ServingStep["status"], Tone> = { wait: "none", run: "running", done: "ok", fail: "fail" };
 const MAKING = ["launching", "booting", "connecting", "preparing", "downloading", "starting", "checking"];
-const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+const gb = (n: number) => (n / 1e9).toFixed(1);
 
 /** Steps 1-7 with seconds. `view` is null while the engine is still reserving the launch: step 1 runs, nothing else is known. */
 export function ServingSteps({ view, busy, error, onStop, onRetry, onTerminate }: {
@@ -36,6 +36,7 @@ export function ServingSteps({ view, busy, error, onStop, onRetry, onTerminate }
               <span className="n cap">{i + 1}</span>
               <div className="what">
                 <span className={s.status === "fail" ? "strong" : ""}>{name}</span>
+                {s.status !== "fail" && <span className="cap step-line">{c.lines[i]}</span>}
                 {s.seconds !== null && <span className="cap">{c.seconds(s.seconds)}</span>}
                 {download && <span className="cap">{download}</span>}
                 {s.status === "fail" && <div className="why sig">{reasonText(view?.reason)}</div>}

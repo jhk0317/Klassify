@@ -32,6 +32,7 @@ describe("lambda lines", () => {
   it("keeps the ruled copy word for word", () => {
     expect(ko.lambda.reasons.no_config).toBe("config.json이 없어 띄울 수 없습니다. 어댑터만 있는 저장소일 수 있습니다.");
     expect(ko.lambda.reasons.unknown_shape).toBe("config.json에서 모델 구조(층 수와 head 수)를 읽지 못해 GPU에 들어가는지 알 수 없습니다.");
+    expect(ko.lambda.reasons.no_max_context).toBe("config.json에 최대 컨텍스트가 없어 띄울 수 없습니다.");
     expect(ko.lambda.repo.gatedHint).toBe("이 토큰의 계정에서 모델 라이선스를 수락했는지 확인하세요");
   });
   it("says a failed terminate may still bill and points to the Lambda dashboard", () => {
@@ -50,13 +51,15 @@ describe("lambda lines", () => {
     "template_no_tools", "no_parser", "quantized", "too_big", "heads_split", "no_bf16", "not_found", "unreachable",
     // lambda_api.py LambdaError codes (_code_for, _request, _once)
     "key_rejected", "no_capacity", "quota", "rate_limited", "lambda_error",
+    // lambda_ssh.py SshError codes (tunnel_failed; ssh_failed and host_key_mismatch are below)
+    "tunnel_failed",
     // lambda_manager.py _StepFail codes
     "download_failed", "driver_too_old", "error", "gone", "hf_token_missing", "host_key_mismatch", "interrupted", "lambda_key_missing",
     "probe_failed", "pull_failed", "server_changed", "ssh_failed", "stalled", "token_left", "vllm_failed", "vllm_key_missing", "watchdog_failed",
     // lambda_manager.py end reasons and notice kinds
-    "user", "stopped", "quit", "idle", "kept_while_closed", "orphan", "terminated_pending", "watchdog_ended", "replaced",
+    "user", "stopped", "quit", "sleep", "idle", "kept_while_closed", "orphan", "terminated_pending", "watchdog_ended", "replaced",
     // routes_lambda.py and the manager's ValueError refusals
-    "repo_required", "check_first", "max_model_len_required", "context_too_long", "instance_type_required", "region_required",
+    "no_max_context", "repo_required", "check_first", "max_model_len_required", "context_too_long", "instance_type_required", "region_required",
     "bad_instance_type", "bad_purpose", "bad_action", "bad_event", "bad_setting", "not_lambda", "not_failed", "serving_live", "stopping",
     "endpoint_not_found", "serving_not_found", "notice_not_found", "instance_not_found", "terminate_failed",
   ];

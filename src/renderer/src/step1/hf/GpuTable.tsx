@@ -15,24 +15,36 @@ const usable = (t: LambdaType) => t.fit !== "no" && t.regions.length > 0;
 
 /** Lambda's GPU types for the checked repository, refreshed every 30 s and on "새로 고침". Keeps a still-valid choice, else
  *  takes the engine's default row. `context` is a valid max_model_len. */
-export function GpuTable({ repo, context, value, onChange, disabled }: {
-  repo: string; context: number; value: Pick | null; onChange: (pick: Pick | null) => void; disabled: boolean;
+export function GpuTable({ repo, context, value, onChange, onTypes, refresh, disabled }: {
+  repo: string; context: number; value: Pick | null; onChange: (pick: Pick | null) => void;
+  onTypes: (types: LambdaType[]) => void; refresh: number; disabled: boolean;
 }) {
   const [types, setTypes] = useState<LambdaType[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const latest = useRef({ value, onChange });
-  latest.current = { value, onChange };
+  const [gone, setGone] = useState<string | null>(null);
+  const userPicked = useRef(false); // the engine's default is taken only until the user picks a row
+  const latest = useRef({ value, onChange, onTypes });
+  latest.current = { value, onChange, onTypes };
+  const choose = (pick: Pick) => {
+    userPicked.current = true;
+    setGone(null);
+    onChange(pick);
+  };
 
   const load = useCallback(async () => {
     try {
       const { types: rows } = await lambdaTypes(repo, context);
       setTypes(rows);
       setError(null);
-      const { value: now, onChange: set } = latest.current;
+      const { value: now, onChange: set, onTypes: report } = latest.current;
+      report(rows);
       const kept = now && rows.find((t) => t.name === now.type && usable(t));
       if (kept) {
         if (!kept.regions.includes(now.region)) set({ type: kept.name, region: kept.regions[0] });
-      } else {
+      } else if (now && userPicked.current) {
+        set(null); // never swap the user's paid choice for another: clear it and say so
+        setGone(c.pickGone(now.type));
+      } else if (!userPicked.current) {
         const d = rows.find((t) => t.default && usable(t));
         set(d ? { type: d.name, region: d.regions[0] } : null);
       }
@@ -41,8 +53,8 @@ export function GpuTable({ repo, context, value, onChange, disabled }: {
     }
   }, [repo, context]);
 
+  useEffect(() => { load(); }, [load, refresh]);
   useEffect(() => {
-    load();
     const t = setInterval(load, REFRESH_MS);
     return () => clearInterval(t);
   }, [load]);
@@ -55,6 +67,7 @@ export function GpuTable({ repo, context, value, onChange, disabled }: {
         <Button variant="quiet" onClick={load}>{c.refresh}</Button>
       </div>
       {error && <p className="sig small" role="alert">{error}</p>}
+      {gone && <p className="sig small" role="status">{gone}</p>}
       {types && types.every((t) => !usable(t)) && <p className="sig small">{c.noneFit}</p>}
       {types && (
         <div className="gpus-wrap">
@@ -71,7 +84,7 @@ export function GpuTable({ repo, context, value, onChange, disabled }: {
                 <tr key={t.name} className={usable(t) ? "" : "off"}>
                   <td>
                     <input type="radio" name="gpu-type" aria-label={t.name} disabled={disabled || !usable(t)} checked={value?.type === t.name}
-                      onChange={() => onChange({ type: t.name, region: t.regions[0] })} />
+                      onChange={() => choose({ type: t.name, region: t.regions[0] })} />
                   </td>
                   <td><span className="strong">{t.name}</span>{t.default && <span className="cap"> {c.default}</span>}</td>
                   <td>{c.memoryCell(t.gpus, t.gpu_memory_gb)}</td>
@@ -91,7 +104,7 @@ export function GpuTable({ repo, context, value, onChange, disabled }: {
       {chosen && chosen.regions.length > 0 && value && (
         <FormField label={c.region} htmlFor="gpu-region">
           <select className="input" id="gpu-region" value={value.region} disabled={disabled}
-            onChange={(e) => onChange({ type: chosen.name, region: e.target.value })}>
+            onChange={(e) => choose({ type: chosen.name, region: e.target.value })}>
             {chosen.regions.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
         </FormField>
