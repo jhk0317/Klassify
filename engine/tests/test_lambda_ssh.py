@@ -452,6 +452,31 @@ class RemoteScriptTest(unittest.TestCase):
             "https://lambda.example/api/v1/instance-operations/terminate"]])
         self.assertNotIn(LAMBDA_KEY, json.dumps(_calls(self.curl_calls)))
 
+    def inspecting_docker(self, answers):
+        """A docker shim: `inspect --format F klassify-vllm` prints answers[F], or fails as for no container when
+        answers is None; `image inspect` prints the pinned image's repo digest."""
+        self.docker_shim("a = sys.argv[1:]\n"
+                         "answers = %r\n"
+                         "if a[:1] == ['inspect']:\n"
+                         "    if answers is None:\n"
+                         "        sys.stderr.write('Error: No such object\\n'); sys.exit(1)\n"
+                         "    print(answers[a[2]])\n"
+                         "elif a[:2] == ['image', 'inspect']:\n"
+                         "    print(%r)\n" % (answers, IMAGE))
+
+    def test_vllm_info_reports_restarts_and_state(self):  # L2: a crash loop is seen without waiting for /health
+        self.inspecting_docker({"{{.State.Running}}": "false", "{{.Image}}": "sha256:" + "c" * 64,
+                                "{{.RestartCount}}": "4", "{{.State.Status}}": "restarting"})
+        r = self.bash("vllm_info")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["image_digest=" + DIGEST, "running=0", "restarts=4", "state=restarting"])
+
+    def test_vllm_info_with_no_container(self):
+        self.inspecting_docker(None)
+        r = self.bash("vllm_info")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["image_digest=", "running=0", "restarts=0", "state=missing"])
+
     def test_vllm_start_matches_the_design_command(self):
         _write_shim(self.bin, "sudo", self.sudo_calls, 'os.execvp(sys.argv[2], sys.argv[2:])')
         self.docker_shim('print("container-id-0001") if sys.argv[1] == "run" else None')

@@ -9,7 +9,8 @@ the steps:
   3 ssh       pin the host key in known_hosts, upload the helper, read the GPU and driver, open the tunnel
   4 prepare   pull the vLLM image by digest; with the watchdog setting on, install it and send a first heartbeat
   5 download  the weights, the HF token on stdin only for a repository that needs one, then checked gone
-  6 vllm      start vLLM with its key on stdin, wait for /health, read what it serves
+  6 vllm      start vLLM with its key on stdin, wait for /health (failing at once when the container crash-loops
+              or has stopped, looked at every CRASH_EVERY), read what it serves
   7 check     a connect launch: the full probe-1 through ProbeJobs, started once the serving is ready; a batch's
               relaunch: probe-1 checks 1-3, which must not fail where the endpoint's last full probe passed
 Every step bills, so a failed step leaves the instance on (status failed) for retry() from that step or terminate().
@@ -79,6 +80,8 @@ BOOT_POLL = 10.0
 BOOT_LIMIT = 900.0
 SSH_WAIT = 180.0
 HEALTH_LIMIT = 1200.0
+CRASH_EVERY = 30.0  # seconds between two looks at the vLLM container while /health does not answer yet (L2)
+CRASH_RESTARTS = 3  # restarts of the container (--restart unless-stopped) that mean it crash-loops: vllm_failed at once
 # The CUDA IMAGE is built on (v0.34.0: CUDA 13.0.2, NVIDIA_REQUIRE_CUDA cuda>=13.0). CUDA 13.0 runs natively on driver
 # R580 and later; below R580 the container needs CUDA forward compatibility (compat); below R535 it cannot run, so step
 # 4 refuses it. A bump of IMAGE to another CUDA must change these three together (R-P4-22: v0.35.0 is built on CUDA
@@ -1283,7 +1286,11 @@ class LambdaManager:
                 if res.code == "host_key_mismatch":
                     self._fail_at(live, 3, _StepFail("host_key_mismatch"))
                     return
-            healthy = self._wait_healthy(live, key)
+            try:
+                healthy = self._wait_healthy(live, key, remote)
+            except _StepFail as f:  # the container crash-loops or has stopped (L2)
+                self._fail_at(live, 6, f)
+                return
             if healthy is None:
                 return
             if not healthy:
@@ -1327,17 +1334,24 @@ class LambdaManager:
                 raise _Cancelled()
         return False if self._tunnel_up(live) is not None else None
 
-    def _wait_healthy(self, live: _Live, key: str) -> Optional[bool]:
-        """/health until HEALTH_LIMIT after a restart; None when the tunnel died meanwhile."""
-        start = self.clock()
+    def _wait_healthy(self, live: _Live, key: str, remote: Remote) -> Optional[bool]:
+        """/health until HEALTH_LIMIT after a restart; None when the tunnel died meanwhile. Raises vllm_failed when the
+        container crash-loops or has stopped (_crashed, every CRASH_EVERY)."""
+        start = looked = self.clock()
         while True:
             port = self._tunnel_up(live)
             if port is None:
                 return None
             if _get("http://127.0.0.1:%d/health" % port, key)[0] == 200:
                 return True
-            if self.clock() - start >= HEALTH_LIMIT:
+            now = self.clock()
+            if now - start >= HEALTH_LIMIT:
                 return False if self._tunnel_up(live) is not None else None
+            if now - looked >= CRASH_EVERY:
+                looked = now
+                crashed = self._crashed(live, remote)
+                if crashed is not None:
+                    raise crashed
             self._beat_while_working(live)
             if live.cancel.wait(self.boot_poll):
                 raise _Cancelled()
@@ -1991,6 +2005,21 @@ class LambdaManager:
             detail.update(self._error_detail(live, res) or {})
         return _StepFail("vllm_failed", detail)
 
+    def _crashed(self, live: _Live, remote: Remote) -> Optional[_StepFail]:
+        """A look at the vLLM container while /health does not answer yet (L2, R-P4-22): vllm_failed, with its restarts,
+        its state and its log's tail, when it has restarted CRASH_RESTARTS times or is neither running nor restarting
+        (stopped, or gone): it would only crash-loop until HEALTH_LIMIT, 20 paid minutes, as a CUDA the driver cannot
+        run does. None while it may still come up, or when vllm_info did not answer (or names neither)."""
+        info = remote.run("vllm_info", timeout=STEP_LIMIT)
+        if not info.ok:
+            return None
+        restarts, state = _int(info.fields.get("restarts")), info.fields.get("state")
+        if state is not None:
+            state = state if re.fullmatch(r"[a-z]{1,20}", state) else "other"
+        if (restarts is not None and restarts >= CRASH_RESTARTS) or state not in (None, "running", "restarting"):
+            return self._vllm_failure(live, remote, restarts=restarts, state=state)
+        return None
+
     def _step_vllm(self, live: _Live) -> dict:
         remote = self._remote(live)
         config = self.ctx.app.lambda_endpoint(live.endpoint_id)
@@ -2002,14 +2031,20 @@ class LambdaManager:
         res = remote.run("vllm_start", args, stdin_lines=[key], timeout=STEP_LIMIT * 3)
         if not res.ok:
             raise self._vllm_failure(live, remote, res)
-        start = self.clock()
+        start = looked = self.clock()
         while True:
             self._ensure_tunnel(live, remote)
             base = "http://127.0.0.1:%d" % live.local_port
             if _get(base + "/health", key)[0] == 200:
                 break
-            if self.clock() - start >= HEALTH_LIMIT:
+            now = self.clock()
+            if now - start >= HEALTH_LIMIT:
                 raise self._vllm_failure(live, remote)
+            if now - looked >= CRASH_EVERY:
+                looked = now
+                crashed = self._crashed(live, remote)
+                if crashed is not None:
+                    raise crashed
             self._beat_while_working(live)
             if live.cancel.wait(self.boot_poll):
                 raise _Cancelled()

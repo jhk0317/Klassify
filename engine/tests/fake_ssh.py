@@ -46,7 +46,7 @@ DEFAULT_STEPS = {
     "progress": {"out": "bytes=0\n"},
     "vllm_start": {"out": "container=klassify-vllm\n"},
     "vllm_restart": {"out": "container=klassify-vllm\n"},
-    "vllm_info": {"out": "image_digest=sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1\nrunning=1\n"},
+    "vllm_info": {"out": "image_digest=sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1\nrunning=1\nrestarts=0\nstate=running\n"},
     "vllm_log": {"out": "INFO: Application startup complete.\n"},
     "upload": {"out": ""},
     "log_key_count": {"out": "0\n"},

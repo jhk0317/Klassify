@@ -682,6 +682,7 @@ class CostTest(unittest.TestCase):
         self.assertEqual((lambda_manager.BOOT_POLL, lambda_manager.BOOT_LIMIT, lambda_manager.SSH_WAIT,
                           lambda_manager.HEALTH_LIMIT, lambda_manager.DRIVER_COMPAT, lambda_manager.DRIVER_MIN),
                          (10.0, 900.0, 180.0, 1200.0, 580, 535))
+        self.assertEqual((lambda_manager.CRASH_EVERY, lambda_manager.CRASH_RESTARTS), (30.0, 3))
 
     def test_the_image_is_built_on_a_cuda_that_lambdas_driver_runs(self):  # L1, R-P4-22
         """v0.35.0 is built on CUDA 13.2, which needs R595; Lambda's image ships R580. v0.34.0 is built on CUDA 13.0.2,

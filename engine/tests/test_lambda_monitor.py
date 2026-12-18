@@ -17,7 +17,7 @@ import unittest
 from klass_app import lambda_api, lambda_manager, lambda_ssh
 from klass_app.lambda_manager import _iso, cost_cents
 from tests import fake_lambda_api
-from tests.lambda_fakes import LAMBDA_KEY, LambdaFakes
+from tests.lambda_fakes import DIGEST, LAMBDA_KEY, LambdaFakes
 
 A6000 = {"instance_type": "gpu_1x_a6000", "region": "us-west-1"}
 NOTICE_FIELDS = {"id", "kind", "serving_id", "instance_id", "instance_type", "gpu", "price_cents_per_hour",
@@ -529,6 +529,90 @@ class WorkingHeartbeatTest(MonitorTestBase):
         row = self.serving(sv["id"])
         self.assertEqual((row["status"], row["end_reason"], row["idle_since"]), ("ready", None, _iso(t0 + 610)))
         self.assertIn(sv["instance_id"], self.fakes.instances())
+
+
+class CrashLoopTest(MonitorTestBase):
+    """L2 (R-P4-22): while /health does not answer, the vLLM container is looked at every CRASH_EVERY seconds. One that
+    has restarted CRASH_RESTARTS times, or is neither running nor restarting, fails step 6 at once with its restarts, its
+    state and its log's tail, instead of at HEALTH_LIMIT (20 paid minutes); a slow start that stays up still passes.
+    The clock moves 5 s a manager poll, so a fake minute passes in a few real seconds."""
+    TRACEBACK = ("Traceback (most recent call last):\n"
+                 "RuntimeError: CUDA driver version is insufficient for CUDA runtime version\n")
+
+    def container(self, restarts, state):
+        self.fakes.set_step("vllm_info", out="image_digest=%s\nrunning=%d\nrestarts=%d\nstate=%s\n"
+                                              % (DIGEST, 1 if state == "running" else 0, restarts, state))
+
+    def run_clock(self, done, limit):
+        """Move the clock 5 s at a time until done(); the fake seconds it took (the test fails past limit)."""
+        moved = 0
+        while not done():
+            self.assertLess(moved, limit, "still waiting after %d fake seconds" % moved)
+            self.clock.advance(5)
+            moved += 5
+            time.sleep(0.06)
+        return moved
+
+    def starting(self, ep):
+        view = self.mgr.launch(ep["id"], purpose="batch", **A6000)
+        self.fakes.wait(lambda: self.serving(view["id"])["status"] == "starting" and self.fakes.step_calls("vllm_start"))
+        return view["id"]
+
+    def assert_failed_with(self, sid, restarts, state):
+        row = self.serving(sid)
+        self.assertEqual((row["status"], row["reason"], row["step"]), ("failed", "vllm_failed", 6))
+        detail = row["steps"][5]["detail"]
+        self.assertEqual((detail["restarts"], detail["state"]), (restarts, state))
+        self.assertIn("CUDA driver version is insufficient", detail["log_tail"])
+        self.assertIn(row["instance_id"], self.fakes.instances())  # failed keeps it on: retry or terminate
+
+    def test_a_crash_looping_container_fails_the_step_within_a_minute(self):
+        self.fakes.set_vllm(health=False)
+        self.fakes.set_step("vllm_log", out=self.TRACEBACK)
+        self.container(3, "restarting")
+        ep = self.fakes.endpoint()
+        sid = self.starting(ep)
+        moved = self.run_clock(lambda: self.serving(sid)["status"] != "starting", lambda_manager.HEALTH_LIMIT)
+        self.assertLessEqual(moved, 60)
+        self.assert_failed_with(sid, 3, "restarting")
+        self.wait_event(("failed", ep["id"], "vllm_failed"))
+
+    def test_a_stopped_container_fails_the_step(self):
+        self.fakes.set_vllm(health=False)
+        self.fakes.set_step("vllm_log", out=self.TRACEBACK)
+        self.container(0, "exited")
+        sid = self.starting(self.fakes.endpoint())
+        moved = self.run_clock(lambda: self.serving(sid)["status"] != "starting", lambda_manager.HEALTH_LIMIT)
+        self.assertLessEqual(moved, 60)
+        self.assert_failed_with(sid, 0, "exited")
+
+    def test_a_slow_start_that_stays_up_passes(self):
+        self.fakes.set_vllm(health=False)
+        self.container(2, "restarting")  # below CRASH_RESTARTS: it may still come up
+        sid = self.starting(self.fakes.endpoint())
+        self.run_clock(lambda: len(self.fakes.step_calls("vllm_info")) >= 3, 300)
+        self.container(2, "running")
+        self.run_clock(lambda: len(self.fakes.step_calls("vllm_info")) >= 5, 300)
+        self.assertEqual(self.serving(sid)["status"], "starting")
+        self.fakes.set_vllm(health=True)
+        self.until(sid, "ready")
+
+    def test_a_crash_loop_after_the_reconnects_restart_fails_it(self):
+        ep = self.fakes.endpoint()
+        self.busy.add(ep["id"])  # in use: the idle rule leaves it while the clock moves
+        self.mgr.start()
+        sv = self.launch_to(ep)
+        self.fakes.set_step("vllm_log", out=self.TRACEBACK)
+        self.container(3, "restarting")
+        self.fakes.set_vllm(health=False)
+        self.wait_event(("lost", ep["id"], "paused"))
+        self.fakes.wait(lambda: self.fakes.step_calls("vllm_restart"))
+        moved = self.run_clock(lambda: self.serving(sv["id"])["status"] != "lost", lambda_manager.HEALTH_LIMIT)
+        self.assertLessEqual(moved, 90)
+        self.assert_failed_with(sv["id"], 3, "restarting")
+        self.assertEqual(len(self.fakes.step_calls("vllm_restart")), 1)
+        self.wait_event(("failed", ep["id"], "vllm_failed"))
+
 
 class StartTest(MonitorTestBase):
     def test_start_with_a_gone_instance(self):

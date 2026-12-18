@@ -255,16 +255,21 @@ step_vllm_restart() {
   echo "container=$CONTAINER"
 }
 
+# restarts and state let the app see a crash loop (--restart unless-stopped) without waiting out its health limit
 step_vllm_info() {
-  local running=0 image_id digest=""
+  local running=0 image_id digest="" restarts state
   if [ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2> /dev/null || true)" = true ]; then running=1; fi
   image_id=$(docker inspect --format '{{.Image}}' "$CONTAINER" 2> /dev/null || true)
   if [ -n "$image_id" ]; then
     digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image_id" 2> /dev/null \
       | head -n 1 | sed 's/.*@//' || true)
   fi
+  restarts=$(docker inspect --format '{{.RestartCount}}' "$CONTAINER" 2> /dev/null || true)
+  state=$(docker inspect --format '{{.State.Status}}' "$CONTAINER" 2> /dev/null || true)
   echo "image_digest=$digest"
   echo "running=$running"
+  echo "restarts=${restarts:-0}"
+  echo "state=${state:-missing}"
 }
 
 step_vllm_log() {
