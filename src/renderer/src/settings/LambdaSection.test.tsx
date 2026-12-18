@@ -76,6 +76,18 @@ describe("LambdaSection", () => {
     expect(screen.queryByText("앱의 신호가 끊긴 뒤 종료까지")).toBeNull();
   });
 
+  it("an orphan is listed with 앱 기록에 없음 and its 종료 terminates the instance", async () => {
+    const orphan = { id: "orphan-i-9", kind: "orphan", serving_id: null, instance_id: "i-9", instance_type: "gpu_1x_a6000", gpu: "A6000", price_cents_per_hour: 109, minutes_closed: null, spent_closed_cents: null, spent_total_cents: null, hours_limit: null };
+    const { api } = setup({ servings: [], notices: [orphan] as never });
+    const li = (await screen.findByText("앱 기록에 없음")).closest("li") as HTMLElement;
+    expect(within(li).getByText("A6000")).toBeInTheDocument();
+    expect(within(li).getByText("시간당 $1.09")).toBeInTheDocument();
+    expect(within(li).getByText("—")).toBeInTheDocument();
+    expect(screen.queryByText("켜져 있는 인스턴스가 없습니다")).toBeNull();
+    fireEvent.click(within(li).getByRole("button", { name: "종료" }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("DELETE", "/v1/lambda/instances/i-9", undefined));
+  });
+
   it("shows the SSH fingerprint, or nothing before the first launch", async () => {
     setup();
     expect(await screen.findByText("SHA256:abcDEF123")).toBeInTheDocument();

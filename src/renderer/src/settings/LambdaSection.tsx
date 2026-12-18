@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { lambdaServingStop, lambdaSettings } from "../api";
+import { lambdaInstanceTerminate, lambdaServingStop, lambdaSettings } from "../api";
 import ko from "../copy/ko";
 import { codeOf, dollars, reasonText, stateWord } from "../lambda/lines";
 import { useLambdaStatus } from "../lambda/LambdaStatus";
@@ -38,6 +38,7 @@ export function LambdaSection() {
   if (!status) return null;
   const settings = saved ?? status.settings;
   const rows = status.servings.filter((s) => s.billable);
+  const orphans = status.notices.filter((x) => x.kind === "orphan" && x.instance_id);
   const now = Date.now();
 
   async function save(patch: LambdaSettingsPatch) {
@@ -48,9 +49,9 @@ export function LambdaSection() {
       setError(ko.lambda.reasons[codeOf(e)] ?? c.saveFailed);
     }
   }
-  async function stop(id: string) {
+  async function stop(act: () => Promise<unknown>) {
     try {
-      await lambdaServingStop(id);
+      await act();
       setStopError(null);
     } catch (e) {
       setStopError(reasonText(codeOf(e)));
@@ -67,7 +68,7 @@ export function LambdaSection() {
       <p className="sec-caption">{c.caption}</p>
 
       <SettingRow name={c.instances} hint={c.instancesHint} />
-      {rows.length === 0 ? (
+      {rows.length + orphans.length === 0 ? (
         <p className="lam-inst-empty">{c.noInstances}</p>
       ) : (
         <ul className="lam-inst" aria-label={c.instances}>
@@ -78,7 +79,16 @@ export function LambdaSection() {
               <span className="lam-cell">{stateWord(s, now)}</span>
               <span className="lam-cell">{c.perHour(dollars(s.price_cents_per_hour))}</span>
               <span className="lam-cell">{c.spent(dollars(s.spent_cents))}</span>
-              <Button onClick={() => stop(s.id)}>{c.terminate}</Button>
+              <Button onClick={() => stop(() => lambdaServingStop(s.id))}>{c.terminate}</Button>
+            </li>
+          ))}
+          {orphans.map((x) => (
+            <li key={x.id}>
+              <span className="lam-type">{x.gpu ?? x.instance_type}</span>
+              <span className="lam-cell">{c.orphanState}</span>
+              {x.price_cents_per_hour !== null && <span className="lam-cell">{c.perHour(dollars(x.price_cents_per_hour))}</span>}
+              <span className="lam-cell">{c.noSpent}</span>
+              <Button onClick={() => stop(() => lambdaInstanceTerminate(x.instance_id as string))}>{c.terminate}</Button>
             </li>
           ))}
         </ul>

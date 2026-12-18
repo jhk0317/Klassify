@@ -11,9 +11,10 @@ const n = ko.lambda.notices;
 function line(x: LambdaNotice): string | null {
   switch (x.kind) {
     case "kept_while_closed":
-      return n.kept(hoursMinutes(x.minutes_closed ?? 0), dollars(x.spent_closed_cents ?? 0), dollars(x.spent_total_cents ?? 0));
+      if (x.minutes_closed === null || x.spent_closed_cents === null || x.spent_total_cents === null) return n.keptUnknown;
+      return n.kept(hoursMinutes(x.minutes_closed), dollars(x.spent_closed_cents), dollars(x.spent_total_cents));
     case "watchdog_ended": return n.watchdog(x.hours_limit ?? 0);
-    case "orphan": return n.orphan(x.gpu ?? x.instance_type ?? "", dollars(x.price_cents_per_hour ?? 0));
+    case "orphan": return n.orphan(x.gpu ?? x.instance_type ?? "", x.price_cents_per_hour === null ? null : dollars(x.price_cents_per_hour));
     case "terminated_pending": return n.pending;
     default: return null;
   }
@@ -57,7 +58,7 @@ export function LambdaNotices() {
             <span className="lam-notice-text">{line(x)}{failed[x.id] && <span className="form-error"> {failed[x.id]}</span>}</span>
             <span className="lam-notice-actions">
               {stop && <Button onClick={stop}>{n.terminate}</Button>}
-              <Button variant="quiet" onClick={() => run(x.id, () => dismiss(x), () => setGone((s) => add(s, x.id)))}>{n.dismiss}</Button>
+              {x.kind !== "orphan" && <Button variant="quiet" onClick={() => run(x.id, () => dismiss(x), () => setGone((s) => add(s, x.id)))}>{n.dismiss}</Button>}
             </span>
           </div>
         );

@@ -51,7 +51,8 @@ describe("LambdaNotices", () => {
 
   it("orphan notice terminates by instance id", async () => {
     const api = setup([notice({ id: "n4", kind: "orphan", serving_id: null, instance_id: "i-orphan" })]);
-    expect(await screen.findByText(/A6000/)).toHaveTextContent("$1.09");
+    expect(await screen.findByText(/A6000/)).toHaveTextContent("앱 기록에 없는 Lambda 인스턴스가 켜져 있습니다. A6000 시간당 $1.09");
+    expect(screen.queryByRole("button", { name: "닫기" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "종료" }));
     await waitFor(() => expect(api).toHaveBeenCalledWith("DELETE", "/v1/lambda/instances/i-orphan", undefined));
   });
@@ -61,5 +62,19 @@ describe("LambdaNotices", () => {
     fireEvent.click(await screen.findByRole("button", { name: "닫기" }));
     await waitFor(() => expect(api).toHaveBeenCalledWith("DELETE", "/v1/lambda/notices/n5", undefined));
     await waitFor(() => expect(screen.queryByText(/지난번에/)).toBeNull());
+  });
+
+  it("a kept notice with no amounts says so and prints no dollars", async () => {
+    setup([notice({ minutes_closed: null, spent_closed_cents: null, spent_total_cents: null })], [serving({ billable: false, state: "ended" })]);
+    const t = await screen.findByText(/언제 종료됐는지 알 수 없어/);
+    expect(t).toHaveTextContent("앱이 닫혀 있는 동안 Lambda 인스턴스가 종료됐습니다. 언제 종료됐는지 알 수 없어, 비용은 Lambda 대시보드에서 확인하세요.");
+    expect(t.textContent).not.toContain("$");
+  });
+
+  it("an orphan with no price shows no 시간당", async () => {
+    setup([notice({ id: "n6", kind: "orphan", serving_id: null, instance_id: "i-2", price_cents_per_hour: null })]);
+    const t = await screen.findByText(/앱 기록에 없는/);
+    expect(t.textContent).not.toContain("시간당");
+    expect(t.textContent).not.toContain("$");
   });
 });

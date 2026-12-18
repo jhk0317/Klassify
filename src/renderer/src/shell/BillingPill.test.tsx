@@ -90,4 +90,39 @@ describe("BillingPill", () => {
     expect(screen.getByText("상태 모름")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "더 켜 두기" })).toBeNull();
   });
+
+  it("a failed keep shows the failure in the signal colour, and a later keep clears it", async () => {
+    let fail = true;
+    const api = vi.fn(async (_m: string, path: string) => {
+      if (path === "/v1/lambda") return { status: 200, json: status({ servings: [serving({ idle_ends_at: new Date(NOW + 300000).toISOString() })], billing: { count: 1, cents_per_hour: 109, spent_cents: 1, gpu: "A6000", idle_ends_at: new Date(NOW + 300000).toISOString(), kept_for_paused: false, unknown: false } }) };
+      return fail ? { status: 502, json: { error: "lambda_error" } } : { status: 200, json: {} };
+    });
+    mockKlass({ api });
+    render(top());
+    fireEvent.click(await screen.findByRole("button", { name: "더 켜 두기" }));
+    const msg = await screen.findByText("켜 두지 못했습니다.");
+    expect(msg).toHaveClass("sig");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "더 켜 두기" }));
+    await waitFor(() => expect(screen.queryByText("켜 두지 못했습니다.")).toBeNull());
+  });
+
+  it("unknown says why, from the Lambda state", async () => {
+    const unknown = { count: 1, cents_per_hour: 109, spent_cents: 1, gpu: "A6000", idle_ends_at: null, kept_for_paused: false, unknown: true };
+    setup(status({ lambda: "unreachable", billing: unknown }));
+    const { unmount } = render(top());
+    expect(await screen.findByText("상태 모름: Lambda에 닿지 않습니다")).toBeInTheDocument();
+    unmount();
+    setup(status({ lambda: "key_rejected", billing: unknown }));
+    const r2 = render(top());
+    expect(await screen.findByText("상태 모름: Lambda 키가 거부됐습니다")).toBeInTheDocument();
+    r2.unmount();
+    setup(status({ lambda: "no_key", billing: unknown }));
+    const r3 = render(top());
+    expect(await screen.findByText("상태 모름: Lambda 키가 없습니다")).toBeInTheDocument();
+    r3.unmount();
+    setup(status({ lambda: "ok", billing: unknown }));
+    render(top());
+    expect(await screen.findByText("상태 모름")).toBeInTheDocument();
+  });
 });

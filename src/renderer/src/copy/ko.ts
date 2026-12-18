@@ -757,6 +757,8 @@ const ko = {
       keepOn: "더 켜 두기",
       pausedKept: "일시정지한 실행이 있어 켜 둡니다",
       unknown: "상태 모름",
+      unknownWhy: (why: string) => `상태 모름: ${why}`,
+      whys: { unreachable: "Lambda에 닿지 않습니다", key_rejected: "Lambda 키가 거부됐습니다", no_key: "Lambda 키가 없습니다" } as Record<string, string>,
       keepFailed: "켜 두지 못했습니다.",
     },
     notices: {
@@ -764,7 +766,9 @@ const ko = {
       kept: (time: string, closed: string, total: string) =>
         `앱이 닫혀 있는 동안 Lambda 인스턴스가 ${time} 켜져 있었습니다. 그동안 약 ${closed}, 지금까지 약 ${total}.`,
       watchdog: (hours: number) => `앱이 닫혀 있는 동안 ${hours}시간이 지나 인스턴스가 스스로 종료됐습니다.`,
-      orphan: (what: string, perHour: string) => `앱이 모르는 Lambda 인스턴스가 켜져 있습니다. ${what} 시간당 ${perHour}.`,
+      keptUnknown: "앱이 닫혀 있는 동안 Lambda 인스턴스가 종료됐습니다. 언제 종료됐는지 알 수 없어, 비용은 Lambda 대시보드에서 확인하세요.",
+      orphan: (what: string, perHour: string | null) =>
+        `앱 기록에 없는 Lambda 인스턴스가 켜져 있습니다. ${[what, perHour && `시간당 ${perHour}`].filter(Boolean).join(" ")}.`,
       pending: "지난번에 종료하지 못한 Lambda 인스턴스를 종료했습니다.",
       terminate: "종료",
       dismiss: "닫기",
@@ -775,6 +779,8 @@ const ko = {
       instances: "켜진 인스턴스",
       instancesHint: "지금 요금이 붙는 인스턴스입니다",
       noInstances: "켜져 있는 인스턴스가 없습니다",
+      orphanState: "앱 기록에 없음",
+      noSpent: "—",
       perHour: (price: string) => `시간당 ${price}`,
       spent: (amount: string) => `약 ${amount}`,
       terminate: "종료",
