@@ -1,5 +1,8 @@
-# Tests, packages (unsigned) and smoke-tests the app on every push to main and every pull request,
-# once the repository is public. A manual run always goes ahead.
+# Tests, packages (unsigned) and smoke-tests the app on every push to main and every pull request.
+# - unit: on Linux, always (private or public). Typecheck, unit, engine and bench tests and the public-history check,
+#   at Linux minute rates, so every push is tested while the repository is private.
+# - test and package: on macOS (e2e, packaging, packaged smoke test), once the repository is public. macOS minutes
+#   cost ten times as much on a private repository. A manual run always goes ahead.
 # This workflow uses no secrets, so pull requests never see any.
 name: CI
 
@@ -17,6 +20,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The unit tests mock Electron; no binary is needed to typecheck or run them.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      # Tests never reach a real Docker daemon, and the runner has one: point the engine at a socket that does not exist.
+      DOCKER_HOST: unix:///nonexistent/k.sock
+    steps:
+      # Full history and all refs: check_public.py scans every commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run
+      - run: npm run engine:seed
+      - run: npm run engine:test
+      - run: npm run bench:test
+      - run: python3 scripts/check_public.py
+
   test:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: macos-26
