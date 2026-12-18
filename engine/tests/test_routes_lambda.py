@@ -350,6 +350,66 @@ class KeyTest(RoutesBase):
         self.assertEqual(put(None)[0], 204)
         self.assertIsNone(self.ctx.secrets.get("lambda"))
 
+    def put_key(self, value):
+        return self.call("PUT", "/v1/secrets/lambda", {"value": value})
+
+    def test_a_launch_reserved_before_its_row_refuses_a_key_change(self):  # I3
+        ep = self.make_endpoint()
+        self.fakes.edit_lambda(lambda s: s.update(delays={"/instance-types": 1.5}))  # launch() reads them after it reserves
+        launched = []
+        worker = threading.Thread(target=lambda: launched.append(self.serve(ep)))
+        worker.start()
+        self.addCleanup(worker.join, 10)
+        self.fakes.wait(lambda: None in self.mgr._by_endpoint.values())
+        self.assertEqual(self.ctx.app.servings(ep["id"]), [])  # no row yet: only the reservation says it may bill
+        self.assertTrue(self.mgr.bills_or_may())
+        self.assertEqual(self.put_key("fake-other-key-" + "0002"), (409, {"error": "lambda_instance_on"}))
+        self.assertEqual(self.put_key(None), (409, {"error": "lambda_instance_on"}))
+        self.assertEqual(self.ctx.secrets.get("lambda"), LAMBDA_KEY)
+        worker.join(10)
+        self.fakes.edit_lambda(lambda s: s.update(delays={}))
+        self.until(launched[0]["id"], "ready")
+        self.assertEqual(self.call("DELETE", "/v1/lambda/servings/" + launched[0]["id"])[0], 200)
+        self.assertFalse(self.mgr.bills_or_may())
+        self.assertEqual(self.put_key(None)[0], 204)
+
+    def test_a_launch_request_in_flight_refuses_a_key_change(self):  # I3: step 1 has a row but no instance yet
+        ep = self.make_endpoint()
+        self.fakes.edit_lambda(lambda s: s.update(delays={"/instance-operations/launch": 1.5}))
+        view = self.serve(ep)
+        self.fakes.wait(lambda: self.mgr._live[view["id"]].busy)  # the launch request is out, its answer delayed
+        self.assertIsNone(self.ctx.app.serving(view["id"])["instance_id"])
+        self.assertEqual(self.put_key("fake-other-key-" + "0002"), (409, {"error": "lambda_instance_on"}))
+        self.fakes.edit_lambda(lambda s: s.update(delays={}))
+        self.until(view["id"], "ready")
+        self.assertEqual(self.call("DELETE", "/v1/lambda/servings/" + view["id"])[0], 200)
+        self.assertEqual(self.put_key("fake-other-key-" + "0002")[0], 204)
+
+    def test_an_orphan_notice_refuses_a_key_change(self):  # I3: another account's key would make the orphan a 404
+        install = lambda_ssh.install_id(self.fakes.data_dir)
+        kind = fake_lambda_api.FIXTURE_TYPES["gpu_1x_a6000"]["instance_type"]
+        self.fakes.edit_lambda(lambda s: s["instances"].__setitem__("fake-orphan-0001", {
+            "id": "fake-orphan-0001", "name": "fake-orphan-0001", "region": {"name": "us-west-1"},
+            "instance_type": dict(kind), "tags": [{"key": "klassify-install", "value": install}],
+            "ip": "203.0.113.201", "launched_at": time.time()}))
+        self.mgr.start()
+        notice = self.fakes.wait(lambda: next((n for n in self.call("GET", "/v1/lambda")[1]["notices"]
+                                               if n["kind"] == "orphan"), None))
+        self.assertEqual(self.ctx.app.servings(live=True), [])
+        self.assertEqual(self.put_key("fake-other-key-" + "0002"), (409, {"error": "lambda_instance_on"}))
+        self.assertEqual(self.put_key(None), (409, {"error": "lambda_instance_on"}))
+        self.assertEqual(self.ctx.secrets.get("lambda"), LAMBDA_KEY)
+        self.assertEqual(self.call("DELETE", "/v1/lambda/instances/fake-orphan-0001")[0], 204)
+        self.assertNotIn(notice["id"], [n["id"] for n in self.call("GET", "/v1/lambda")[1]["notices"]])
+        self.assertEqual(self.put_key("fake-other-key-" + "0002")[0], 204)
+
+    def test_a_key_change_passes_with_nothing_billing(self):  # I3
+        self.make_endpoint()
+        self.assertFalse(self.mgr.bills_or_may())
+        self.assertEqual(self.put_key("fake-other-key-" + "0002")[0], 204)
+        self.assertEqual(self.put_key(None)[0], 204)
+        self.assertIsNone(self.ctx.secrets.get("lambda"))
+
     def test_the_first_push_always_passes(self):
         self.ctx.secrets.set("lambda", None)
         self.assertEqual(self.call("PUT", "/v1/secrets/lambda", {"value": "fake-new-key-" + "0003"})[0], 204)

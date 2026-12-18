@@ -91,6 +91,38 @@ describe("ipc handlers", () => {
     expect(stored.get("openrouter")).toBe("sk-or-1");
   });
 
+  it("a Lambda key the keychain cannot keep is put back in the engine as it was, then the error is thrown (I3)", async () => {
+    const { d, calls, stored } = deps();
+    stored.set("lambda", "lambda-old-1");
+    const set = vi.fn(() => {
+      throw new Error("keychain_locked");
+    });
+    const h = createHandlers({ ...d, secrets: { ...d.secrets, set } });
+    await expect(h.secretsSet("lambda", "lambda-new-2")).rejects.toThrow("keychain_locked");
+    expect(calls).toEqual([
+      ["PUT", "/v1/secrets/lambda", { value: "lambda-new-2" }],
+      ["PUT", "/v1/secrets/lambda", { value: "lambda-old-1" }],
+    ]);
+    expect(stored.get("lambda")).toBe("lambda-old-1");
+  });
+
+  it("with no Lambda key before, the failed keychain write clears the engine's again", async () => {
+    const { d, calls } = deps();
+    const h = createHandlers({ ...d, secrets: { ...d.secrets, set: () => { throw new Error("keychain_locked"); } } });
+    await expect(h.secretsSet("lambda", "lambda-new-2")).rejects.toThrow("keychain_locked");
+    expect(calls.map((c) => c[2])).toEqual([{ value: "lambda-new-2" }, { value: null }]);
+  });
+
+  it("a refused restore still throws the keychain's error", async () => {
+    const { d, stored } = deps();
+    stored.set("lambda", "lambda-old-1");
+    let puts = 0;
+    const engine = async () => (++puts === 1 ? { status: 204, json: null } : { status: 409, json: { error: "lambda_instance_on" } });
+    const h = createHandlers({ ...d, engine, secrets: { ...d.secrets, set: () => { throw new Error("keychain_locked"); } } });
+    await expect(h.secretsSet("lambda", "lambda-new-2")).rejects.toThrow("keychain_locked");
+    expect(puts).toBe(2);
+  });
+
   it("secrets:status returns booleans only", async () => {
     const { d } = deps();
     const h = createHandlers(d);

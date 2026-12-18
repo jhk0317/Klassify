@@ -18,7 +18,7 @@ from . import routes_agentdojo, routes_app, routes_lambda, routes_review, routes
 from .agentdojo_env import AgentDojoEnv
 from .agentdojo_sched import AgentDojoScheduler
 from .appstore import AppStore
-from .lambda_manager import LambdaManager
+from .lambda_manager import LambdaManager, _billable
 from .probe import PROBE_VERSION
 from .probe_jobs import ProbeJobs  # also registers the probe routes
 from .router import ROUTER
@@ -98,12 +98,13 @@ def health(ctx, params, query, body):
 
 
 def _guard_lambda_key(ctx, value):
-    """The Lambda key cannot be cleared or changed while an instance bills: the engine could no longer end it. The first
-    push at startup (nothing stored) always passes. The manager is asked with no lock held."""
+    """The Lambda key cannot be cleared or changed while an instance bills or may (LambdaManager.bills_or_may: a
+    launch reserved or in flight and an orphan notice too): the engine could no longer end it. The first push at startup
+    (nothing stored) always passes. The manager is asked with no lock held."""
     stored = ctx.secrets.get("lambda")
     if stored is None or value == stored or ctx.lambda_mgr is None:
         return
-    if any(ctx.lambda_mgr.view(row)["billable"] for row in ctx.app.servings(live=True)):
+    if ctx.lambda_mgr.bills_or_may() or any(_billable(row) for row in ctx.app.servings(live=True)):
         raise HTTPError(409, "lambda_instance_on")
 
 

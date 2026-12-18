@@ -1422,6 +1422,19 @@ class LambdaManager:
                 "spent_cents": sum(cost_cents(r["price_cents_per_hour"], r["first_healthy"], now) for r in shown),
                 "watchdog": bool(settings["watchdog"]), "watchdog_hours": settings["watchdog_hours"]}
 
+    def bills_or_may(self) -> bool:
+        """Whether an instance of this install bills, or may: a serving with an instance Lambda has not said is gone
+        (one being ended too, until Lambda confirms), a launch request that may make one, a launch reserved whose row is
+        not written yet, or an orphan notice. The Lambda key must not change meanwhile (server._guard_lambda_key):
+        another account's key would answer not found for it, and the engine could no longer end it. Memory only: call
+        it with no lock held."""
+        if self._billing_lives():
+            return True
+        with self._lock:
+            return (None in self._by_endpoint.values()
+                    or any(n["kind"] == "orphan" for n in self._notices)
+                    or any(live.instance_id and live.lambda_status not in _GONE_SEEN for live in self._live.values()))
+
     def _billing_lives(self) -> List[_Live]:
         """Live servings that bill or may: an instance, a launch request that may make one, or a terminate Lambda has
         not taken yet."""

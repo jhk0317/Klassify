@@ -91,9 +91,16 @@ export function createHandlers(d: Deps) {
     async secretsSet(name: string, value: string | null) {
       if (!(RENDERER_SECRETS as readonly string[]).includes(name)) throw new Error("forbidden_secret");
       if (name === "lambda") {
-        // The engine may refuse (an instance is billing): then the keychain stays as it was.
+        // The engine may refuse (an instance is billing): then the keychain stays as it was. When the keychain fails
+        // after the engine took the new key, the engine gets the old one back, so the two never disagree.
+        const previous = d.secrets.get(name) ?? null;
         ok(await d.engine("PUT", `/v1/secrets/${name}`, { value: value || null }));
-        d.secrets.set(name, value || null);
+        try {
+          d.secrets.set(name, value || null);
+        } catch (e) {
+          await d.engine("PUT", `/v1/secrets/${name}`, { value: previous }).catch(() => undefined);
+          throw e;
+        }
         return;
       }
       d.secrets.set(name, value || null);
