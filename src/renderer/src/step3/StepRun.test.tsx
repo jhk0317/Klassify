@@ -594,6 +594,20 @@ describe("StepRun", () => {
       expect(screen.getByText("앞의 배치가 GPU 서버를 준비하고 있어 기다립니다.")).not.toHaveClass("sig");
     });
 
+    it("a batch waiting its GPU turn offers 일시정지, not 이어서 돌리기 (M6)", async () => {
+      const h = await mount(lam("lambda_queue"));
+      expect(screen.queryByRole("button", { name: "이어서 돌리기" })).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "일시정지" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(count(h, "POST", "/v1/batches/b1/pause")).toBe(1);
+      expect(count(h, "POST", "/v1/batches/b1/resume")).toBe(0);
+    });
+
+    it("resume answered 409 gpu_turn says why (M6)", async () => {
+      await mount(lam("lambda_paused"), (m, path) => (path.endsWith("/resume") ? { status: 409, json: { error: "gpu_turn" } } : null));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "이어서 돌리기" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText("앞의 배치가 GPU 서버를 준비하는 동안은 이어서 돌릴 수 없습니다.")).toBeInTheDocument();
+    });
+
     const TYPES = { types: [{ name: "gpu_1x_a6000", description: "", gpu: "A6000", gpus: 1, gpu_memory_gb: 48, bf16: true, arch: "ampere",
       price_cents_per_hour: 80, regions: ["us-west-1"], fit: "fits", why: null, prep_seconds: 600, default: true }], fetched_at: "t" };
     const types = (m: string, path: string) => (path === "/v1/lambda/types?endpoint_id=e1" ? { status: 200, json: TYPES } : null);

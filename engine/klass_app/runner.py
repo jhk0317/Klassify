@@ -95,6 +95,11 @@ class AppBatchRunner(BatchRunner):
 
     def control(self, batch_id, action):
         with self.cv:
+            if action == "pause":
+                b = self.store.batch(batch_id)
+                if b is not None and b["status"] == "paused" and b["note"] == LAMBDA_QUEUE:
+                    self.store.update_batch(batch_id, note=None)  # the user's pause: it no longer goes back by itself
+                    return
             super().control(batch_id, action)
             if action == "cancel":  # a cancelled LAMBDA_PREP hold no longer holds the queue
                 _release_waiting(self.store)
@@ -428,7 +433,9 @@ def resume_batch(ctx, batch_id, *, prepare_gpu=True):
     with every one ready, the servings that carry it on are recorded first. The manager is asked before the runner's
     lock is taken and after it is released (F5). With prepare_gpu False (a batch that never had a serving, at start:
     R-P4-12) its GPU is left for its turn, as for a queued batch. LookupError for an unknown batch, ValueError for one
-    that is not paused."""
+    that is not paused, and ValueError("gpu_turn") for one waiting with LAMBDA_QUEUE behind a GPU hold: resumed now, it
+    would run, or launch its own GPU, ahead of its turn (M6); it goes back to the queue when the hold ends, and a pause
+    makes it the user's."""
     batch = ctx.store.batch(batch_id)
     if batch is None:
         raise LookupError(batch_id)
@@ -439,6 +446,9 @@ def resume_batch(ctx, batch_id, *, prepare_gpu=True):
         status = _status(ctx, batch_id, ctx.store.batch(batch_id)["status"])
         if status != "paused":
             raise ValueError(f"a {status} batch cannot be resumed")
+        held = ctx.store.batch(batch_id)
+        if held["note"] == LAMBDA_QUEUE and _behind_a_gpu_prep(ctx.store, held):
+            raise ValueError("gpu_turn")
         if docker and mode == "absent":
             raise SandboxOff("docker_off")
         if waiting:

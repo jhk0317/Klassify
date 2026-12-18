@@ -758,6 +758,7 @@ const ko = {
       not_failed: "실패한 서버만 다시 시도할 수 있습니다.",
       serving_live: "이 서버는 이미 켜져 있습니다.",
       stopping: "앱이 닫히는 중이라 지금은 할 수 없습니다.",
+      gpu_turn: "앞의 배치가 GPU 서버를 준비하는 동안은 이어서 돌릴 수 없습니다.",
       endpoint_not_found: "서버 설정을 찾을 수 없습니다.",
       serving_not_found: "이 서버를 찾을 수 없습니다.",
       notice_not_found: "이 알림을 찾을 수 없습니다.",

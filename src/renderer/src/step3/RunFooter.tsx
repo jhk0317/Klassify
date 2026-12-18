@@ -23,6 +23,8 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
   const { progress, spend } = run;
   const active = run.status === "queued" || run.status === "running";
   const paused = run.status === "paused";
+  // Waiting behind a GPU hold, it goes back to the queue by itself: it can be paused, never resumed ahead (M6).
+  const waitingTurn = paused && run.note_code === "lambda_queue";
   const confirming = asking && (active || paused);
 
   // The prompt does not outlive a run that is neither going nor paused, and does not come back when the status turns
@@ -49,7 +51,8 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
     try {
       await controlBatch(run.batch_id ?? "", action);
     } catch (e) {
-      setFailed(action === "resume" && e instanceof ApiError && e.code === "docker_off" ? r.dockerOff : ko.errors.generic);
+      const code = action === "resume" && e instanceof ApiError ? e.code : null;
+      setFailed(code === "docker_off" ? r.dockerOff : code === "gpu_turn" ? ko.lambda.reasons.gpu_turn : ko.errors.generic);
     }
     setAsking(false);
     setBusy(false);
@@ -86,7 +89,7 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
           ) : (
             (active || paused) && (
               <>
-                {active ? <Button disabled={busy} onClick={() => act("pause")}>{r.pause}</Button> : <Button variant="primary" disabled={busy} onClick={() => act("resume")}>{r.resume}</Button>}
+                {active || waitingTurn ? <Button disabled={busy} onClick={() => act("pause")}>{r.pause}</Button> : <Button variant="primary" disabled={busy} onClick={() => act("resume")}>{r.resume}</Button>}
                 <Button ref={trigger} disabled={busy} onClick={() => ask(true)}>{r.cancel}</Button>
               </>
             )

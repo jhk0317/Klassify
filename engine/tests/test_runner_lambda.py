@@ -285,6 +285,31 @@ class TurnTest(LambdaBatchBase):
         self.assertEqual(len(self.launches()), 1)
 
 
+    def test_a_batch_waiting_its_gpu_turn_is_paused_not_resumed(self):  # M6
+        """A batch waiting behind a GPU hold (LAMBDA_QUEUE) must not be resumed ahead of its turn, which would run it, or
+        demand a second GPU, while the hold prepares one: 409 gpu_turn, and it keeps waiting. The user's pause makes it
+        a user pause (note None), which the hold's end leaves paused; 이어서 돌리기 then runs it."""
+        self.workers()
+        engine = self.served()
+        exp_a, a = self.lambda_batch()
+        api = self.api_endpoint("fake-final")
+        self.next_second()
+        b = self.start(self.experiment(api), [api])
+        self.until_note(a, "lambda_prep")
+        self.until_note(b, "lambda_queue")
+        self.assertEqual(engine.call("POST", "/v1/batches/%s/resume" % b)[:2], (409, {"error": "gpu_turn"}))
+        self.assertEqual(self.ctx.store.batch(b)["note"], runner.LAMBDA_QUEUE)
+        self.assertEqual(self.ctx.store.batch_runs(b, status="running"), [])
+        self.assertEqual(engine.call("POST", "/v1/batches/%s/pause" % b)[:2], (200, {"status": "paused"}))
+        self.assertEqual((self.ctx.store.batch(b)["status"], self.ctx.store.batch(b)["note"]), ("paused", None))
+        self.assert_clean(self.done(a))
+        time.sleep(0.5)  # the hold has ended: a user pause is not sent back to the queue
+        self.assertEqual((self.ctx.store.batch(b)["status"], self.ctx.store.batch(b)["note"]), ("paused", None))
+        self.assertEqual(engine.call("POST", "/v1/batches/%s/resume" % b)[0], 200)
+        self.assert_clean(self.done(b))
+        self.assertEqual(len(self.launches()), 1)
+
+
 class LossTest(LambdaBatchBase):
     def test_tunnel_drop_mid_batch_stores_no_error_and_resumes(self):
         self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first

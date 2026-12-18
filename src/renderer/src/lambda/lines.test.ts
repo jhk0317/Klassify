@@ -63,6 +63,8 @@ describe("lambda lines", () => {
     // routes_lambda.py and the manager's ValueError refusals
     "no_max_context", "repo_required", "check_first", "max_model_len_required", "context_too_long", "instance_type_required", "region_required",
     "bad_instance_type", "bad_purpose", "bad_action", "bad_event", "bad_setting", "not_lambda", "not_failed", "serving_live", "stopping",
+    // routes_runs.py: a resume refused while the batch ahead prepares its GPU server (M6)
+    "gpu_turn",
     "endpoint_not_found", "serving_not_found", "notice_not_found", "instance_not_found", "terminate_failed",
   ];
   it("has copy for every engine reason code", () => {
