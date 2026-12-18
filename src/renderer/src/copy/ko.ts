@@ -1,4 +1,4 @@
-import type { CellState } from "../api";
+import type { CellState } from "../cellState";
 // Every word the UI shows lives here, so an English catalog can be added later (spec §10).
 const ko = {
   app: { name: "Klassify" },
@@ -556,6 +556,26 @@ const ko = {
     addedAsIs: "그대로 추가",
     runState: "실행 상태",
     split: "나눠 돌림",
+  },
+  lambda: {
+    quit: {
+      terminating: "Lambda 인스턴스를 종료하고 닫습니다",
+      failed: "종료하지 못했습니다. 다음에 앱을 열면 다시 종료합니다. 지금 끄려면 Lambda 대시보드에서 종료하세요.",
+      keepTitle: "Lambda 인스턴스가 켜져 있습니다",
+      keepBody: (gpu: string, perHour: string, spent: string) =>
+        `Lambda 인스턴스를 켜 둔 채 닫습니다. ${gpu} 시간당 ${perHour}, 지금까지 약 ${spent}. 다음에 앱을 열면 같은 인스턴스에 다시 붙어 실행을 이어서 돌립니다.`,
+      watchdogLine: (plan: { watchdog: boolean; watchdog_hours: number | null }) =>
+        !plan.watchdog
+          ? "돌아오지 못하면 Lambda 대시보드에서 직접 종료하세요."
+          : plan.watchdog_hours === null
+            ? "제한 없음으로 두어 스스로 종료되지 않습니다. 돌아오지 못하면 Lambda 대시보드에서 직접 종료하세요."
+            : `앱의 신호가 끊기고 ${plan.watchdog_hours}시간이 지나면 인스턴스가 스스로 종료됩니다.`,
+      keep: "켜 두고 닫기",
+      terminate: "종료하고 닫기",
+      cancel: "취소",
+      openDashboard: "Lambda 대시보드 열기",
+      close: "닫기",
+    },
   },
 };
 

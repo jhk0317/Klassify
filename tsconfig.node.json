@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["electron.vite.config.ts", "vitest.config.mts", "src/main/**/*", "src/preload/**/*", "e2e/**/*", "playwright.config.ts"]
+  "include": ["electron.vite.config.ts", "vitest.config.mts", "src/main/**/*", "src/preload/**/*", "src/renderer/src/copy/ko.ts", "src/renderer/src/cellState.ts", "src/renderer/src/lambda/money.ts", "e2e/**/*", "playwright.config.ts"]
 }

@@ -7,7 +7,7 @@ export const RENDERER_SECRETS = ["openrouter", "lambda", "huggingface"] as const
 const DOCKER_GUIDE_URL = "https://docs.docker.com/get-started/get-docker/";
 const METHODS = new Set(["GET", "POST", "DELETE"]);
 
-type EngineCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: unknown }>;
+export type EngineCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: unknown }>;
 
 export interface Deps {
   engine: EngineCall;

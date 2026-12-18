@@ -1,10 +1,11 @@
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, shell } from "electron";
 import { dirname, join } from "path";
 import { prepareEngine } from "./bootstrap";
 import { EngineStartError, startEngine, type EngineHandle } from "./engine";
 import { runtimePaths } from "./paths";
 import { createHandlers, registerIpc } from "./ipc";
 import { SecretStore } from "./secrets";
+import { postPower, runQuitFlow } from "./lambdaQuit";
 
 type EngineState = { state: "starting" | "ready" | "restarting" | "failed"; detail?: string; kind?: string };
 
@@ -27,6 +28,9 @@ let engine: EngineHandle | null = null;
 let state: EngineState = { state: "starting" };
 let restarts: number[] = [];
 let quitting = false;
+let quitReady = false; // the quit flow let the app go
+let quitFlowRunning = false;
+let systemShutdown = false;
 
 function setState(next: EngineState): void {
   state = next;
@@ -104,9 +108,52 @@ app.whenReady().then(() => {
   });
 });
 
-app.on("before-quit", () => {
+const engineCall = (method: string, path: string, body?: unknown) => {
+  if (!engine) return Promise.reject(new Error("engine_not_ready"));
+  return engine.request(method, path, body);
+};
+
+app.on("before-quit", (e) => {
+  if (!quitReady) {
+    e.preventDefault();
+    if (quitFlowRunning) return; // a second quit while the flow runs must not start another
+    quitFlowRunning = true;
+    void runQuitFlow(
+      {
+        engine: engine ? engineCall : null,
+        showMessageBox: (opts) => dialog.showMessageBox(opts), // through `dialog` at call time, so e2e can stub it
+        notify: (title, body) => {
+          if (Notification.isSupported()) new Notification({ title, body }).show();
+        },
+        openExternal: (u) => shell.openExternal(u),
+        timeoutMs: 3000,
+      },
+      { systemShutdown },
+    )
+      .catch(() => "quit" as const)
+      .then((r) => {
+        quitFlowRunning = false;
+        systemShutdown = false;
+        if (r === "quit") {
+          quitReady = true;
+          app.quit();
+        }
+      });
+    return;
+  }
   quitting = true;
   void engine?.stop();
+});
+
+app.whenReady().then(() => {
+  powerMonitor.on("suspend", () => postPower(engine ? engineCall : null, "suspend"));
+  powerMonitor.on("resume", () => postPower(engine ? engineCall : null, "resume"));
+  // macOS and Linux only; it never fires elsewhere.
+  (powerMonitor as unknown as { on(ev: "shutdown", fn: (e: { preventDefault(): void }) => void): void }).on("shutdown", (e) => {
+    e.preventDefault();
+    systemShutdown = true;
+    app.quit();
+  });
 });
 
 app.on("window-all-closed", () => {

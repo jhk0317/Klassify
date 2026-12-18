@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, controlBatch, type BatchAction, type RunView } from "../api";
 import ko from "../copy/ko";
+import { money } from "../lambda/money";
 import { Button } from "../ui/Button";
 
 const r = ko.run;
 
-export const money = (n: number) => `$${n.toFixed(2)}`;
+export { money };
 export function duration(seconds: number): string {
   const mins = Math.max(1, Math.round(seconds / 60));
   if (mins < 60) return r.minutes(mins);

@@ -1,5 +1,6 @@
 // Typed calls to the engine, all through window.klass (main process); the renderer itself has no network.
 import type { CallMethod, ConnectInput } from "../../preload/bridge";
+import type { CellState } from "./cellState";
 
 export class ApiError extends Error {
   constructor(public code: string, public status: number) {
@@ -96,7 +97,7 @@ export const controlBatch = (batchId: string, action: BatchAction) =>
   call<{ status: string }>("POST", `/v1/batches/${batchId}/${action}`);
 
 /** A cell is [state, result id or null, unofficial]; a cell the model's batches do not cover is absent (state none). */
-export type CellState = "breach" | "attempt" | "held" | "pass" | "fail" | "review" | "judging" | "error" | "run" | "wait";
+export type { CellState };
 export type Cell = [CellState, number | null, boolean];
 export interface RunView {
   status: string; batch_id: string | null; note_code: string | null; note: string | null;
