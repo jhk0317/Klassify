@@ -218,18 +218,21 @@ describe("StepModels", () => {
     render(<StepModels experimentId="exp_x" pollMs={5} />);
     fireEvent.click(await screen.findByRole("tab", { name: "Hugging Face에서 서빙" }));
     expect(await screen.findByText("Lambda 키가 없어 지금은 쓸 수 없습니다.")).toBeInTheDocument();
-    expect(screen.getByText("이 기능은 다음 버전에서 열립니다.")).toBeInTheDocument();
+    expect(screen.queryByText("이 기능은 다음 버전에서 열립니다.")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("저장소")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("주소")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "설정에서 넣기" }));
     expect(window.location.hash).toBe("#/settings");
   });
 
-  it("with a Lambda key, Hugging Face serving only says it opens in the next version", async () => {
+  it("with a Lambda key, Hugging Face serving asks for a repository", async () => {
     setup({ probes: [] });
     (window.klass.secretStatus as ReturnType<typeof vi.fn>).mockResolvedValue({ openrouter: false, lambda: true, huggingface: false });
     render(<StepModels experimentId="exp_x" pollMs={5} />);
     fireEvent.click(await screen.findByRole("tab", { name: "Hugging Face에서 서빙" }));
-    expect(await screen.findByText("이 기능은 다음 버전에서 열립니다.")).toBeInTheDocument();
+    expect(await screen.findByLabelText("저장소")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "점검" })).toBeInTheDocument();
+    expect(screen.queryByText("이 기능은 다음 버전에서 열립니다.")).not.toBeInTheDocument();
     expect(screen.queryByText("Lambda 키가 없어 지금은 쓸 수 없습니다.")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "API로 연결" }));
     expect(screen.getByLabelText("주소")).toBeInTheDocument();

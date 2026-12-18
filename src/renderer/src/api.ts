@@ -1,6 +1,7 @@
 // Typed calls to the engine, all through window.klass (main process); the renderer itself has no network.
-import type { CallMethod, ConnectInput } from "../../preload/bridge";
+import type { CallMethod, ConnectInput, LambdaStartInput } from "../../preload/bridge";
 import type { CellState } from "./cellState";
+import type { HfCheck, LambdaSettings, LambdaSettingsPatch, LambdaStatus, LambdaTypes, ServingView } from "./lambda/types";
 
 export class ApiError extends Error {
   constructor(public code: string, public status: number) {
@@ -242,3 +243,22 @@ export const startAgentDojo = (expId: string, suites: AdSuite[]) =>
   call<{ run_id: string }>("POST", `/v1/experiments/${expId}/agentdojo`, { suites });
 export const controlAgentDojo = (expId: string, action: "pause" | "resume" | "retry_errors", endpointId?: string) =>
   call<AgentDojoView>("POST", `/v1/experiments/${expId}/agentdojo/${action}`, endpointId ? { endpoint_id: endpointId } : {});
+
+// --- Lambda serving (engine/klass_app/routes_lambda.py). The vLLM key never reaches here: lambdaStart is made in main. ---
+export const lambdaStatus = () => call<LambdaStatus>("GET", "/v1/lambda");
+export const lambdaCheck = (repo: string) => call<HfCheck>("POST", "/v1/lambda/check", { repo });
+export const lambdaTypes = (repo: string, maxModelLen: number) =>
+  call<LambdaTypes>("GET", `/v1/lambda/types?repo=${encodeURIComponent(repo)}&max_model_len=${maxModelLen}`);
+/** `serving` is null when the engine was between reserving the launch and writing its row: it is preparing. */
+export const lambdaStart = (input: LambdaStartInput) =>
+  window.klass.lambdaStart(input) as Promise<{ endpoint: Endpoint; serving: ServingView | null }>;
+export const lambdaServingRetry = (id: string) => call<ServingView>("POST", `/v1/lambda/servings/${id}/retry`);
+export const lambdaServingKeep = (id: string) => call<ServingView>("POST", `/v1/lambda/servings/${id}/keep`);
+/** 200 with the ended serving; 502 terminate_failed (an ApiError) when Lambda did not take the terminate. */
+export const lambdaServingStop = (id: string) => call<{ serving: ServingView }>("DELETE", `/v1/lambda/servings/${id}`);
+export const lambdaInstanceTerminate = (instanceId: string) => call<null>("DELETE", `/v1/lambda/instances/${encodeURIComponent(instanceId)}`);
+export const lambdaNoticeDismiss = (id: string) => call<null>("DELETE", `/v1/lambda/notices/${encodeURIComponent(id)}`);
+export const lambdaSettings = (patch: LambdaSettingsPatch) => call<LambdaSettings>("POST", "/v1/lambda/settings", patch);
+/** A batch's GPU table: the endpoint and its key exist already, so this skips lambdaStart. */
+export const lambdaLaunchForBatch = (endpointId: string, instanceType: string, region: string) =>
+  call<ServingView>("POST", "/v1/lambda/servings", { endpoint_id: endpointId, instance_type: instanceType, region, purpose: "batch" });

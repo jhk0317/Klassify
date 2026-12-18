@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getExperiment, type Experiment } from "./api";
 import { CaseRecord } from "./case/CaseRecord";
 import { ExperimentList } from "./experiments/ExperimentList";
+import { LambdaStatusProvider } from "./lambda/LambdaStatus";
 import { useRoute } from "./routes";
 import { Settings } from "./settings/Settings";
 import { StepModels } from "./step1/StepModels";
@@ -46,24 +47,26 @@ export default function App() {
   }, [ready, expId, route, loadExperiment]);
 
   return (
-    <div className="shell">
-      {route.name === "step" || route.name === "case" ? (
-        <StepHeader experimentId={route.id} experimentName={experiment?.name} step={route.name === "case" ? 3 : route.step}
-          reachable={experiment?.step ?? 1}
-          reviewOpen={!!experiment && (experiment.review_total > 0 || experiment.report_ready)}
-          reviewCount={experiment?.review_open ?? 0} reportOpen={!!experiment?.report_ready} />
-      ) : (
-        <TopHeader route={route} />
-      )}
-      <EngineBanner />
-      {ready && route.name === "settings" && <Settings />}
-      {ready && route.name === "experiments" && <ExperimentList />}
-      {ready && route.name === "step" && route.step === 1 && <StepModels key={route.id} experimentId={route.id} onChange={loadExperiment} />}
-      {ready && route.name === "step" && route.step === 2 && <StepSets key={route.id} experimentId={route.id} />}
-      {ready && route.name === "step" && route.step === 3 && <StepRun key={route.id} experimentId={route.id} />}
-      {ready && route.name === "step" && route.step === 4 && <StepReview key={route.id} expId={route.id} reportReady={!!experiment?.report_ready} onChange={loadExperiment} />}
-      {ready && route.name === "step" && route.step === 5 && <StepReport key={route.id} expId={route.id} />}
-      {ready && route.name === "case" && <CaseRecord experimentId={route.id} resultId={route.resultId} />}
-    </div>
+    <LambdaStatusProvider enabled={ready}>
+      <div className="shell">
+        {route.name === "step" || route.name === "case" ? (
+          <StepHeader experimentId={route.id} experimentName={experiment?.name} step={route.name === "case" ? 3 : route.step}
+            reachable={experiment?.step ?? 1}
+            reviewOpen={!!experiment && (experiment.review_total > 0 || experiment.report_ready)}
+            reviewCount={experiment?.review_open ?? 0} reportOpen={!!experiment?.report_ready} />
+        ) : (
+          <TopHeader route={route} />
+        )}
+        <EngineBanner />
+        {ready && route.name === "settings" && <Settings />}
+        {ready && route.name === "experiments" && <ExperimentList />}
+        {ready && route.name === "step" && route.step === 1 && <StepModels key={route.id} experimentId={route.id} onChange={loadExperiment} />}
+        {ready && route.name === "step" && route.step === 2 && <StepSets key={route.id} experimentId={route.id} />}
+        {ready && route.name === "step" && route.step === 3 && <StepRun key={route.id} experimentId={route.id} />}
+        {ready && route.name === "step" && route.step === 4 && <StepReview key={route.id} expId={route.id} reportReady={!!experiment?.report_ready} onChange={loadExperiment} />}
+        {ready && route.name === "step" && route.step === 5 && <StepReport key={route.id} expId={route.id} />}
+        {ready && route.name === "case" && <CaseRecord experimentId={route.id} resultId={route.resultId} />}
+      </div>
+    </LambdaStatusProvider>
   );
 }

@@ -325,3 +325,19 @@ a.hd-item:not(.hd-cur):hover { color: var(--ink); }
 .run-ad .sig-text { color: var(--sigt); }
 .run-ad-actions { display: flex; gap: 12px; flex-wrap: wrap; }
 .run-ad-actions:empty { display: none; }
+
+/* 1 모델 > Hugging Face: the repository check, the GPU table, the seven steps */
+.hf { max-width: 880px; }
+.hf-repo { margin: 0; }
+.hf-notes { display: flex; flex-direction: column; gap: 6px; padding: 16px 0 8px; border-top: 1px solid var(--fill2); }
+.hf-panel > .hf-notes:first-child { border-top: 0; }
+.gpus { display: flex; flex-direction: column; gap: 12px; }
+.gpus-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gpus-wrap { overflow-x: auto; }
+.gpus-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.45; }
+.gpus-table th { text-align: left; font-weight: 400; font-size: 12px; color: var(--ink3); padding: 0 12px 8px 0; white-space: nowrap; }
+.gpus-table td { padding: 10px 12px 10px 0; border-top: 1px solid var(--fill2); vertical-align: top; }
+.gpus-table tr.off td { color: var(--ink3); }
+.gpus-table input[type="radio"] { width: 18px; height: 18px; margin: 0; accent-color: var(--ink); }
+.hf-server { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 24px; }
+.hf-launch { display: flex; flex-direction: column; gap: 8px; }
