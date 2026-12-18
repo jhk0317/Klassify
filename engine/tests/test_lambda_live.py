@@ -41,6 +41,7 @@ class LiveRoundTrip(unittest.TestCase):
         self.assertIn(out["instance_id"], out["terminated"])
         if hf_token:
             self.assertIs(out["gated_download"]["token_cleared"], True)
+            self.assertGreaterEqual(out["gated_download"]["weights"], 1)
 
 
 if __name__ == "__main__":

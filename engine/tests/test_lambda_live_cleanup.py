@@ -75,6 +75,7 @@ class RunLiveCleanupTest(CleanupBase):
         self.assertTrue(all(c["stdin_sha256"] for c in calls))
         self.assertEqual(self.watchdog_hours(), 6)
         self.assertIs(out["gated_download"]["token_cleared"], True)
+        self.assertEqual(out["gated_download"]["weights"], 1)  # L5: the weights landed, not only the token went
         self.assertEqual(len(self.fakes.step_calls("vllm_start")), 1)
         self.assertEqual((out["gpu"], out["instance_type"], out["region"]), ("A6000", "gpu_1x_a6000", "us-west-1"))
         text = repr(out)
@@ -357,6 +358,14 @@ class RecordTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="klass-live-record-")
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.join(tmp.name, "rec")
+
+    def test_the_gated_download_records_the_weights_it_left(self):  # L5
+        result = {"outcome": "pass", "gated_download": {"repo": "meta-llama/Llama-3.1-8B-Instruct", "token_cleared": True,
+                                                        "token_left": False, "weights": 4, "seconds": 61.2}}
+        with open(lambda_live._write_record(self.dir, result, []), encoding="utf-8") as f:
+            record = json.load(f)
+        self.assertEqual(record["gated_download"], {"token_cleared": True, "token_left": False, "weights": 4,
+                                                    "seconds": 61.2})
 
     def test_each_attempt_has_its_own_file_without_secrets(self):
         result = {"outcome": "pass", "region": "us-west-1", "instance_id": "fake-instance-0011", "ip": "203.0.113.5",

@@ -186,11 +186,30 @@ token_left() {
 }
 
 run_download() {  # run_download <entrypoint>
-  local entry=$1 token_flag=()
+  local entry=$1 token_flag=() exclude=() p
   [ -z "$HF_TOKEN" ] || token_flag=(-e HF_TOKEN)
+  if [ "${#DL_PATTERNS[@]}" -gt 0 ]; then
+    if [ "$entry" = hf ]; then
+      # the image's huggingface_hub (>= 2.0, typer) takes one value per --exclude: the words after it would be
+      # FILENAMES, which make the patterns the only files to fetch and the excludes ignored (L5: no weights at all)
+      for p in "${DL_PATTERNS[@]}"; do exclude+=(--exclude "$p"); done
+    else
+      # huggingface-cli (huggingface_hub < 1.0, argparse nargs="*"): a repeated --exclude keeps only its last value
+      exclude=(--exclude "${DL_PATTERNS[@]}")
+    fi
+  fi
   HF_TOKEN="$HF_TOKEN" docker run --rm ${token_flag[@]+"${token_flag[@]}"} \
     -v "$HF_DIR:/root/.cache/huggingface" --entrypoint "$entry" "$DL_IMAGE" \
-    download "$DL_REPO" --revision "$DL_SHA" ${DL_EXCLUDE[@]+"${DL_EXCLUDE[@]}"} >&2
+    download "$DL_REPO" --revision "$DL_SHA" ${exclude[@]+"${exclude[@]}"} >&2
+}
+
+weights_in_snapshot() {  # the .safetensors files (the weights the check requires) vLLM will find offline for the sha
+  local snap="$HF_DIR/hub/models--${DL_REPO//\//--}/snapshots/$DL_SHA"
+  if [ -d "$snap" ]; then
+    { find -L "$snap" -type f -name '*.safetensors' 2> /dev/null || true; } | wc -l | tr -d ' '
+  else
+    echo 0
+  fi
 }
 
 step_download() {
@@ -198,8 +217,7 @@ step_download() {
   DL_REPO=${2:?repo}
   DL_SHA=${3:?sha}
   shift 3
-  DL_EXCLUDE=()
-  if [ "$#" -gt 0 ]; then DL_EXCLUDE=(--exclude "$@"); fi
+  DL_PATTERNS=("$@")
   HF_TOKEN=""
   IFS= read -r HF_TOKEN || true
   mkdir -p "$HF_DIR"
@@ -217,7 +235,15 @@ step_download() {
     exit 3
   fi
   echo "token_cleared=1"
-  exit "$rc"
+  [ "$rc" -eq 0 ] || exit "$rc"
+  # a download that fetched nothing still exits 0, and vLLM would only fail later, offline, for want of a snapshot
+  local weights
+  weights=$(weights_in_snapshot)
+  echo "weights=$weights"
+  if [ "$weights" -eq 0 ]; then
+    echo "download: the snapshot holds no .safetensors weights" >&2
+    exit 4
+  fi
 }
 
 step_progress() {

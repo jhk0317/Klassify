@@ -8,7 +8,8 @@ the steps:
   2 boot      poll the instance until it is active (BOOT_LIMIT from the step's start: then the serving is stalled)
   3 ssh       pin the host key in known_hosts, upload the helper, read the GPU and driver, open the tunnel
   4 prepare   pull the vLLM image by digest; with the watchdog setting on, install it and send a first heartbeat
-  5 download  the weights, the HF token on stdin only for a repository that needs one, then checked gone
+  5 download  the weights, the HF token on stdin only for a repository that needs one, then checked gone; the
+              step fails when the snapshot for the revision holds no .safetensors file
   6 vllm      start vLLM with its key on stdin, wait for /health (failing at once when the container crash-loops
               or has stopped, looked at every CRASH_EVERY), read what it serves
   7 check     a connect launch: the full probe-1 through ProbeJobs, started once the serving is ready; a batch's
@@ -1989,6 +1990,9 @@ class LambdaManager:
         if "error" in box:
             raise box["error"]
         res = box["res"]
+        weights = _int(res.fields.get("weights"))  # the helper fails a download that left no .safetensors (L5)
+        if weights is not None:
+            detail["weights"] = weights
         if res.fields.get("token_left") == "1":
             raise _StepFail("token_left", dict(detail, token_cleared=False))
         if not res.ok:

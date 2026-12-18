@@ -257,6 +257,7 @@ class KeyTest(ManagerTestBase):
         detail = sv["steps"][4]["detail"]
         self.assertTrue(detail["token_cleared"])
         self.assertTrue(detail["token_sent"])
+        self.assertEqual(detail["weights"], 1)  # L5: the .safetensors files the helper found in the snapshot
         self.assert_nowhere(HF_TOKEN)
         self.assertTrue(self.mgr.abort(sv["id"]))
 
@@ -518,6 +519,19 @@ class LaunchFailureTest(ManagerTestBase):
                 self.assertIn(("failed", ep["id"], reason), self.events)
                 self.fakes.clear_step(step)
                 self.assertTrue(self.mgr.abort(sv["id"]))
+
+    def test_a_download_that_leaves_no_weights_fails_step_5(self):  # L5: not on to a vLLM that cannot find them
+        ep = self.fakes.endpoint()
+        self.fakes.set_step("download", out="token_cleared=1\nweights=0\n",
+                            err="download: the snapshot holds no .safetensors weights\n", code=4)
+        sv = self.launch_to(ep, "failed")
+        self.assertEqual((sv["reason"], sv["step"]), ("download_failed", 5))
+        detail = sv["steps"][4]["detail"]
+        self.assertEqual(detail["weights"], 0)
+        self.assertEqual(detail["error"], "download: the snapshot holds no .safetensors weights")
+        self.assertEqual(self.fakes.step_calls("vllm_start"), [])
+        self.assertIn(("failed", ep["id"], "download_failed"), self.events)
+        self.assertTrue(self.mgr.abort(sv["id"]))
 
     def test_a_private_repository_without_the_token_is_refused_before_billing(self):
         self.fakes.set_vllm(model="test/private")

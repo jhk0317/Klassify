@@ -42,7 +42,7 @@ DEFAULT_STEPS = {
     "heartbeat": {"out": ""},
     "watchdog_decide": {"out": "wait\n"},
     "watchdog_tick": {"out": ""},
-    "download": {"out": "token_cleared=1\n"},
+    "download": {"out": "token_cleared=1\nweights=1\n"},
     "progress": {"out": "bytes=0\n"},
     "vllm_start": {"out": "container=klassify-vllm\n"},
     "vllm_restart": {"out": "container=klassify-vllm\n"},

@@ -19,7 +19,7 @@ from unittest import mock
 
 from klass_app import lambda_ssh
 from klass_app.hf_check import DOWNLOAD_EXCLUDE
-from tests import fake_ssh
+from tests import fake_hf_cli, fake_ssh
 
 HF_TOKEN = "fake-hf-token-" + "0001"
 VLLM_KEY = "fake-vllm-key-" + "0001"
@@ -31,6 +31,8 @@ SHA = "989aa79" + "0" * 33
 IP = "203.0.113.10"
 SCRIPT = lambda_ssh.REMOTE_SCRIPT
 BASH_PATH = "/usr/bin:/bin"
+# the Qwen2.5-like repository with files the download must leave out
+QWEN_AND_BIN = fake_hf_cli.QWEN_FILES + ("pytorch_model.bin", "original/consolidated.00.pth", "original/params.json")
 
 _RECORD_SHIM = """#!%(python)s
 import json, os, sys
@@ -379,6 +381,29 @@ class TunnelTest(SshTestBase):
         self.assertIn("content", out["choices"][0]["message"])
 
 
+class FakeHfCliTest(unittest.TestCase):
+    """The fake download CLI reads arguments as the real ones do (L5: the controller's dry runs with huggingface_hub 2.8.0)."""
+
+    OLD = ["download", REPO, "--revision", SHA, "--exclude", *DOWNLOAD_EXCLUDE]
+    NEW = ["download", REPO, "--revision", SHA] + [a for p in DOWNLOAD_EXCLUDE for a in ("--exclude", p)]
+
+    def test_hf_reads_the_patterns_after_one_exclude_as_filenames(self):
+        repo, revision, names, warning = fake_hf_cli.select("hf", self.OLD[1:], fake_hf_cli.QWEN_FILES)
+        self.assertEqual((repo, revision, names), (REPO, SHA, []))  # allow_patterns = the 9 patterns: 0 files
+        self.assertIn("Ignoring `--include` and `--exclude`", warning)
+        self.assertEqual(fake_hf_cli.select("hf", self.OLD[1:], QWEN_AND_BIN)[2],  # only what an excluded pattern names
+                         ["original/consolidated.00.pth", "original/params.json"])
+
+    def test_hf_takes_one_exclude_per_pattern(self):
+        self.assertEqual(fake_hf_cli.select("hf", self.NEW[1:], QWEN_AND_BIN)[2], list(fake_hf_cli.QWEN_FILES))
+
+    def test_huggingface_cli_takes_every_pattern_after_one_exclude_and_only_the_last_of_many(self):
+        self.assertEqual(fake_hf_cli.select("huggingface-cli", self.OLD[1:], QWEN_AND_BIN)[2],
+                         list(fake_hf_cli.QWEN_FILES))
+        self.assertEqual(fake_hf_cli.select("huggingface-cli", self.NEW[1:], QWEN_AND_BIN)[2],
+                         list(fake_hf_cli.QWEN_FILES) + ["pytorch_model.bin"])  # only original/* left out
+
+
 class RemoteScriptTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -536,8 +561,28 @@ class RemoteScriptTest(unittest.TestCase):
             '        open(p, "w").write("nothing")\n'
             '        os.chmod(p, 0)\n'
         ) % (hf, hf, hf, hf, leak, hf, locked, hf)
-        self.docker_shim("import os\n" + tail)
+        self.docker_shim("import os\n" + tail + self.hf_cli())
         return self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin=token + "\n", rootfs=True)
+
+    @staticmethod
+    def hf_cli(files=None, entries=("hf", "huggingface-cli"), absent=()):
+        """Shim lines that hand `docker run ... download` to tests/fake_hf_cli.py, which parses the arguments as the
+        image's CLI does and writes what they select of `files` (default: a Qwen2.5-like repository) into the cache;
+        an entrypoint in `absent` is not in the image (docker's 127)."""
+        return ("if sys.argv[1] == 'run':\n"
+                "    e = sys.argv[sys.argv.index('--entrypoint') + 1]\n"
+                "    if e in %r:\n"
+                "        sys.exit(127)\n"
+                "    if e in %r:\n"
+                "        sys.path.insert(0, %r)\n"
+                "        import fake_hf_cli\n"
+                "        files = %r\n"
+                "        sys.exit(fake_hf_cli.from_docker(sys.argv[1:], *(() if files is None else (files,))))\n"
+                % (tuple(absent), tuple(entries), os.path.dirname(os.path.abspath(__file__)), files))
+
+    def snapshot(self, sha=SHA):
+        top = os.path.join(self.hf, "hub", "models--" + REPO.replace("/", "--"), "snapshots", sha)
+        return sorted(os.path.relpath(os.path.join(d, n), top) for d, _, names in os.walk(top) for n in names)
 
     def test_download_never_puts_the_token_in_an_argv(self):
         r = self._download()
@@ -549,8 +594,8 @@ class RemoteScriptTest(unittest.TestCase):
         self.assertEqual(run[3], "HF_TOKEN")
         self.assertIn(["--entrypoint", "hf"], [run[i:i + 2] for i in range(len(run) - 1)])
         i = run.index(IMAGE)
-        self.assertEqual(run[i + 1:i + 6], ["download", REPO, "--revision", SHA, "--exclude"])
-        self.assertEqual(run[i + 6:], list(DOWNLOAD_EXCLUDE))
+        self.assertEqual(run[i + 1:i + 5], ["download", REPO, "--revision", SHA])
+        self.assertEqual(run[i + 5:], [a for p in DOWNLOAD_EXCLUDE for a in ("--exclude", p)])  # L5: one per pattern
         greps = _calls(self.grep_calls)
         self.assertTrue(greps)  # the check ran, and read its pattern from a descriptor
         for argv in _calls(self.docker_calls) + greps:
@@ -584,11 +629,52 @@ class RemoteScriptTest(unittest.TestCase):
         self.assertEqual(_calls(self.grep_calls), [])
 
     def test_download_falls_back_to_huggingface_cli(self):
-        self.docker_shim('if sys.argv[1] == "run" and "hf" in sys.argv:\n    sys.exit(127)')
-        r = self.bash("download", IMAGE, REPO, SHA, "*.bin", stdin="\n", rootfs=True)
+        # huggingface_hub < 1.0 (argparse, nargs="*"): one --exclude with every pattern, since a repeated one keeps the last
+        self.docker_shim(self.hf_cli(QWEN_AND_BIN, absent=("hf",)))
+        r = self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin="\n", rootfs=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         runs = [c for c in _calls(self.docker_calls) if c[0] == "run"]
         self.assertEqual([c[c.index("--entrypoint") + 1] for c in runs], ["hf", "huggingface-cli"])
+        self.assertEqual(runs[1][runs[1].index("--revision") + 2:], ["--exclude", *DOWNLOAD_EXCLUDE])
+        self.assertIn("weights=1", r.stdout.splitlines())
+        self.assertEqual(self.snapshot(), sorted(fake_hf_cli.QWEN_FILES))
+
+    def test_download_with_hf_fetches_the_weights_and_skips_the_excluded(self):  # L5
+        self.docker_shim(self.hf_cli(QWEN_AND_BIN))
+        r = self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin="\n", rootfs=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["token_cleared=1", "weights=1"])
+        self.assertEqual(self.snapshot(), sorted(fake_hf_cli.QWEN_FILES))  # no .bin, nothing under original/
+        self.assertNotIn("Ignoring", r.stderr)
+
+    def test_download_counts_every_weight_shard(self):
+        files = ("config.json", "model.safetensors.index.json", "model-00001-of-00002.safetensors",
+                 "model-00002-of-00002.safetensors", "original/consolidated.00.pth", "original/params.json")
+        self.docker_shim(self.hf_cli(files))
+        r = self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin="\n", rootfs=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("weights=2", r.stdout.splitlines())
+        self.assertEqual(self.snapshot(), sorted(files[:4]))
+
+    def test_a_download_that_leaves_no_weights_fails(self):  # L5: never on to vLLM with an empty snapshot
+        self.docker_shim(self.hf_cli(("config.json", "pytorch_model.bin")))
+        r = self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin=HF_TOKEN + "\n", rootfs=True)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["token_cleared=1", "weights=0"])
+        self.assertIn("no .safetensors", r.stderr)
+        self.assertNotIn(HF_TOKEN, r.stdout + r.stderr)
+
+    def test_a_download_with_no_snapshot_fails(self):  # what live run 3 got: nothing matched, nothing written, exit 0
+        self.docker_shim(self.hf_cli(()))
+        r = self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin="\n", rootfs=True)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("weights=0", r.stdout.splitlines())
+
+    def test_a_failed_download_keeps_its_code(self):
+        self.docker_shim('if sys.argv[1] == "run":\n    sys.exit(1)')
+        r = self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin="\n", rootfs=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["token_cleared=1"])
 
     def test_pull_and_info_steps(self):
         self.docker_shim('if sys.argv[1:3] == ["image", "inspect"]:\n    print("sha256:abc123")')

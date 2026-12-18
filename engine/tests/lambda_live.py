@@ -348,7 +348,7 @@ def _log_key_matches(ctx, serving_id, key) -> Optional[int]:
 
 def _gated_download(ctx, serving_id, hf_token, repo, dl):
     """The helper's download step for a gated repository on the instance that is up: the token goes by stdin, and the
-    helper must say it cleared it."""
+    helper must say it cleared it, and how many .safetensors files it left (it fails the step on none, L5)."""
     check = hf_check.check(repo, hf_token, min_context=0)
     if not check.get("sha"):
         raise LiveFailure("Hugging Face did not answer for the gated repository", "hf_failed")
@@ -361,8 +361,11 @@ def _gated_download(ctx, serving_id, hf_token, repo, dl):
     dl.check("the gated download ran")
     if not res.ok:
         raise LiveFailure("the gated download failed (code %s)" % (res.code,), "download_failed")
+    weights = res.fields.get("weights")
     return {"repo": repo, "token_cleared": res.fields.get("token_cleared") == "1",
-            "token_left": res.fields.get("token_left") == "1", "seconds": round(time.monotonic() - started, 1)}
+            "token_left": res.fields.get("token_left") == "1",
+            "weights": int(weights) if weights is not None and weights.isdigit() else None,
+            "seconds": round(time.monotonic() - started, 1)}
 
 
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
@@ -547,7 +550,8 @@ def _write_record(directory: str, result: dict, secret_values: list) -> Optional
     if "batch" in result:
         record["batch"] = dict(result["batch"])
     if "gated_download" in result:
-        record["gated_download"] = {k: result["gated_download"].get(k) for k in ("token_cleared", "token_left", "seconds")}
+        record["gated_download"] = {k: result["gated_download"].get(k)
+                                    for k in ("token_cleared", "token_left", "weights", "seconds")}
     record["terminated"] = len(result.get("terminated") or [])
     text = json.dumps(record, indent=2, sort_keys=True)
     if any(v and v in text for v in secret_values):
