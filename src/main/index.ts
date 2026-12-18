@@ -5,7 +5,7 @@ import { EngineStartError, startEngine, type EngineHandle } from "./engine";
 import { runtimePaths } from "./paths";
 import { createHandlers, registerIpc } from "./ipc";
 import { SecretStore } from "./secrets";
-import { postPower, runQuitFlow } from "./lambdaQuit";
+import { onSystemShutdown, postPower, runQuitFlow } from "./lambdaQuit";
 
 type EngineState = { state: "starting" | "ready" | "restarting" | "failed"; detail?: string; kind?: string };
 
@@ -149,11 +149,17 @@ app.whenReady().then(() => {
   powerMonitor.on("suspend", () => postPower(engine ? engineCall : null, "suspend"));
   powerMonitor.on("resume", () => postPower(engine ? engineCall : null, "resume"));
   // macOS and Linux only; it never fires elsewhere.
-  (powerMonitor as unknown as { on(ev: "shutdown", fn: (e: { preventDefault(): void }) => void): void }).on("shutdown", (e) => {
-    e.preventDefault();
-    systemShutdown = true;
-    app.quit();
-  });
+  (powerMonitor as unknown as { on(ev: "shutdown", fn: (e?: { preventDefault?(): void }) => void): void }).on(
+    "shutdown",
+    (e) =>
+      onSystemShutdown(
+        e,
+        () => {
+          systemShutdown = true;
+        },
+        () => app.quit(),
+      ),
+  );
 });
 
 app.on("window-all-closed", () => {

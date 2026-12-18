@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { runQuitFlow, type QuitDeps } from "./lambdaQuit";
+import { onSystemShutdown, runQuitFlow, type QuitDeps } from "./lambdaQuit";
 import ko from "../renderer/src/copy/ko";
 
 type Plan = Record<string, unknown>;
@@ -174,5 +174,36 @@ describe("runQuitFlow", () => {
     expect(ko.lambda.quit.watchdogLine({ watchdog: true, watchdog_hours: 12 })).toBe("앱의 신호가 끊기고 12시간이 지나면 인스턴스가 스스로 종료됩니다.");
     expect(ko.lambda.quit.watchdogLine({ watchdog: true, watchdog_hours: null })).toBe("제한 없음으로 두어 스스로 종료되지 않습니다. 돌아오지 못하면 Lambda 대시보드에서 직접 종료하세요.");
     expect(ko.lambda.quit.watchdogLine({ watchdog: false, watchdog_hours: 12 })).toBe("돌아오지 못하면 Lambda 대시보드에서 직접 종료하세요.");
+  });
+});
+
+describe("onSystemShutdown (M5)", () => {
+  it("marks the shutdown before it holds it and quits", () => {
+    const order: string[] = [];
+    onSystemShutdown(
+      { preventDefault: () => void order.push("preventDefault") },
+      () => void order.push("mark"),
+      () => void order.push("quit"),
+    );
+    expect(order).toEqual(["mark", "preventDefault", "quit"]);
+  });
+
+  it("an event without preventDefault, or none, still marks and quits", () => {
+    for (const e of [undefined, {}]) {
+      const order: string[] = [];
+      onSystemShutdown(e, () => void order.push("mark"), () => void order.push("quit"));
+      expect(order).toEqual(["mark", "quit"]);
+    }
+  });
+
+  it("a preventDefault that throws still quits as a shutdown", () => {
+    const order: string[] = [];
+    const e = {
+      preventDefault: () => {
+        throw new Error("not cancelable");
+      },
+    };
+    onSystemShutdown(e, () => void order.push("mark"), () => void order.push("quit"));
+    expect(order).toEqual(["mark", "quit"]);
   });
 });

@@ -133,6 +133,24 @@ export async function runQuitFlow(deps: QuitDeps, opts: { systemShutdown: boolea
   return "quit";
 }
 
+/**
+ * powerMonitor's shutdown (M5): mark it first, so the quit flow it starts never shows a dialog the shutdown would not
+ * wait for, even when the event cannot be held; then hold the shutdown where the platform allows it, and quit.
+ */
+export function onSystemShutdown(
+  e: { preventDefault?(): void } | undefined,
+  markShutdown: () => void,
+  quit: () => void,
+): void {
+  markShutdown();
+  try {
+    e?.preventDefault?.();
+  } catch {
+    // The quit flow runs either way.
+  }
+  quit();
+}
+
 /** Sleep and wake go to the engine without waiting; a failure here never matters. */
 export function postPower(engine: EngineCall | null, event: "suspend" | "resume"): void {
   if (!engine) return;
