@@ -15,7 +15,8 @@ import json
 import os
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from klass_app.server import LocalServer
 
 # name, gpu_description, gpus, cents per hour, regions
 _TYPES = [
@@ -196,7 +197,7 @@ def make_handler(state_path):
 
 def serve(state_path, port=0):
     """Starts the fake in a daemon thread on 127.0.0.1; returns (server, base_url)."""
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(state_path))
+    server = LocalServer(("127.0.0.1", port), make_handler(state_path))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, "http://127.0.0.1:%d/api/v1" % server.server_address[1]
 
@@ -206,7 +207,7 @@ def main():
     ap.add_argument("--state", required=True)
     ap.add_argument("--port", type=int, default=0)
     args = ap.parse_args()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(args.state))
+    server = LocalServer(("127.0.0.1", args.port), make_handler(args.state))
     print(json.dumps({"port": server.server_address[1]}), flush=True)
     server.serve_forever()
 

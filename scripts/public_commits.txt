@@ -3,3 +3,6 @@
 # README edits made on github.com on 2026-12-18, before the account's address was hidden.
 9af793712f934efb29930cf05148ab6a70711fb7
 123214913ab769e68c5dd39a164a3d8f7a781cff
+# README and logo commits of 2026-12-18 made with the account's own address (the web editor, then a local push).
+7aab64df74c54a74e1b236537d5835f49301016a
+00f3acf6a8b4677e64bff016ed7bf8df0ba0cf49

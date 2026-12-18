@@ -35,6 +35,13 @@ if not os.environ.get("KLASS_DOCKER") and not LIVE:
 if os.environ.get("KLASS_AGENTDOJO_LIVE") != "1":
     os.environ["KLASS_AGENTDOJO_PYTHON"] = "/nonexistent/klassify-tests-python"
 
+# CI sets KLASS_TEST_HANG_DUMP=<seconds>: a run still going after that long writes every thread's stack and exits, so a hang
+# on a runner leaves a trace instead of a job cancelled with nothing to read.
+if os.environ.get("KLASS_TEST_HANG_DUMP"):
+    import faulthandler
+
+    faulthandler.dump_traceback_later(float(os.environ["KLASS_TEST_HANG_DUMP"]), exit=True)
+
 if os.environ.get("KLASS_LAMBDA_LIVE") != "1":
     os.environ["KLASS_LAMBDA_BASE_URL"] = "http://127.0.0.1:9/api/v1"
     os.environ["KLASS_HF_BASE_URL"] = "http://127.0.0.1:9"

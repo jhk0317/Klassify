@@ -1,4 +1,4 @@
-"""A fake vLLM server for tests: serve(state_path, port) returns a ThreadingHTTPServer on 127.0.0.1 (the caller runs
+"""A fake vLLM server for tests: serve(state_path, port) returns a LocalServer on 127.0.0.1 (the caller runs
 serve_forever). It is what tests/fake_ssh.py puts behind a tunnel.
 
 It reads the "vllm" object of the fake ssh's state file on every request, so a test can change it while the server runs:
@@ -10,7 +10,8 @@ import json
 import os
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from klass_app.server import LocalServer
 
 try:
     import fake_openai_server  # the installed ssh wrapper puts tests/ on sys.path
@@ -82,7 +83,7 @@ def serve(state_path, port):
             status, payload = fake_openai_server.answer(vllm["behaves_as"], body)
             self._send(status, payload)
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = LocalServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     return server
 

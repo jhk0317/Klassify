@@ -197,7 +197,8 @@ class SignalTest(unittest.TestCase):
 
     def test_the_models_check_ignores_system_proxies(self):
         import threading
-        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from http.server import BaseHTTPRequestHandler
+        from klass_app.server import LocalServer
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -207,7 +208,7 @@ class SignalTest(unittest.TestCase):
                 self.send_response(200 if self.headers.get("Authorization") == "Bearer k" else 401)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
-        server = HTTPServer(("127.0.0.1", 0), Handler)
+        server = LocalServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)

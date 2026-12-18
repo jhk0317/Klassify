@@ -130,6 +130,42 @@ class LocalServerTest(unittest.TestCase):
         finally:
             server.server_close()
 
+    def test_the_fakes_never_ask_the_resolver(self):
+        """The macOS CI runner's resolver holds every getfqdn for seconds, so a fake bound the stdlib way starts late and
+        the tests that wait on it time out there only."""
+        import socket
+        from unittest import mock
+
+        from tests import fake_hf, fake_lambda_api, fake_vllm
+        from tests.helpers import FakeOpenAI
+
+        state = os.path.join(tempfile.mkdtemp(), "state.json")  # read per request; none is made here
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("getfqdn called")):
+            serving = [fake_hf.serve(state)[0], fake_lambda_api.serve(state)[0]]  # these run serve_forever already
+            vllm = fake_vllm.serve(state, 0)  # its caller runs serve_forever
+            fake = FakeOpenAI()
+        fake.stop()
+        for server in serving:
+            server.shutdown()
+            server.server_close()
+        vllm.server_close()
+
+    def test_no_server_is_bound_the_stdlib_way(self):
+        """Every HTTP server the engine or its tests start is a LocalServer: a new fake made with http.server's own classes
+        would bring the runner's resolver wait back."""
+        import re
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        found = []
+        for folder in (here, os.path.join(os.path.dirname(here), "klass_app")):
+            for name in sorted(os.listdir(folder)):
+                if name.endswith(".py"):
+                    with open(os.path.join(folder, name), encoding="utf-8") as f:
+                        for n, line in enumerate(f, 1):
+                            if re.search(r"\b(?:Threading)?HTTPServer\(\(", line):
+                                found.append("%s:%d" % (name, n))
+        self.assertEqual(found, [])
+
 
 if __name__ == "__main__":
     unittest.main()

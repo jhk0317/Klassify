@@ -38,9 +38,9 @@ class FakeOpenAI:
     """The scripted OpenAI-compatible server (tests/fake_openai_server.py) in a thread. `.base_url` ends in /v1."""
 
     def __init__(self):
-        from http.server import ThreadingHTTPServer
+        from klass_app.server import LocalServer
         from tests.fake_openai_server import Handler
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

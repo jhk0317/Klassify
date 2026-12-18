@@ -28,7 +28,8 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from klass_app.server import LocalServer
 from types import SimpleNamespace
 from typing import List, Optional, Tuple
 
@@ -232,7 +233,7 @@ class LiveAgentDojoTest(unittest.TestCase):
         self.assertEqual(files_holding(self.data, key), [], "the OpenRouter key is in these files")
 
     def test_anthropic_path_reaches_the_server_and_a_401_is_fatal_key(self):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _Answer401)
+        server = LocalServer(("127.0.0.1", 0), _Answer401)
         server.seen = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

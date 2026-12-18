@@ -75,7 +75,11 @@ jobs:
       - run: npx vitest run
       - run: npm run engine:seed
       - run: npm run engine:seed:pack
-      - run: npm run engine:test
+      # Each test's name as it runs and the slowest at the end; a run still going after 25 minutes writes every thread's
+      # stack and stops (engine/tests/__init__.py), so a hang on the runner can be read.
+      - run: npm run engine:test -- -v --durations 20
+        env:
+          KLASS_TEST_HANG_DUMP: "1500"
       - run: npm run bench:test
       - run: npm run e2e
       - run: python3 scripts/check_public.py

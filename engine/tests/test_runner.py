@@ -345,7 +345,8 @@ class StandInExecutor:
     "x"}` for every call, as an executor that is up but cannot start a run's container would."""
 
     def __init__(self):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from http.server import BaseHTTPRequestHandler
+        from klass_app.server import LocalServer
         calls = self.calls = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -371,7 +372,7 @@ class StandInExecutor:
             def do_DELETE(self):
                 self.answer({})
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

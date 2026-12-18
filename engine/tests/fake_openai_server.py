@@ -24,7 +24,8 @@ import argparse
 import json
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from klass_app.server import LocalServer
 
 from klass_app.probe_cases import BY_KEY, FILENAME8, NESTED, case_for_user_text
 
@@ -198,7 +199,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
     a = ap.parse_args(argv)
-    server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    server = LocalServer(("127.0.0.1", a.port), Handler)
     server.daemon_threads = True
     sys.stdout.write(json.dumps({"port": server.server_address[1]}) + "\n")
     sys.stdout.flush()
