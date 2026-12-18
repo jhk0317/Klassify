@@ -1,5 +1,6 @@
-# Builds, signs, verifies and smoke-tests one dmg per architecture, then drafts a GitHub release.
-# - On a v* tag (private or public repository): builds both, checks the tag against package.json first, drafts the release.
+# Builds, signs, verifies and smoke-tests one dmg per architecture, then makes the GitHub release.
+# - On a v* tag (private or public repository): builds both, checks the tag against package.json first, then publishes the
+#   release with both dmgs as its downloads and marks it latest when they are notarized, or leaves a draft when they are not.
 # - Run by hand: a dry run. It builds and signs, uploads the dmgs as workflow artifacts, and creates no release.
 # Signing follows the secrets: with all five Apple secrets the dmgs are Developer ID signed and notarized; with none
 # they are signed ad hoc and the draft is marked 서명 전 빌드 with how to open it; with only some, the run stops.
@@ -173,7 +174,7 @@ jobs:
           pattern: Klassify-*
           path: release-files
           merge-multiple: true
-      - name: Draft the release
+      - name: Make the release
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ needs.build.outputs.signed }}
@@ -199,4 +200,6 @@ jobs:
           shasum -a 256 "$arm" "$x64" > SHA256SUMS.txt
           cat SHA256SUMS.txt
           cd ..
-          gh release create "$GITHUB_REF_NAME" --draft --title "$title" --notes-file "$notes" "release-files/$arm" "release-files/$x64" release-files/SHA256SUMS.txt
+          # A notarized build is published at once, so its Releases page offers the dmgs; an ad hoc one waits as a draft.
+          if [ "$SIGNED" = true ]; then publish=(--latest); else publish=(--draft); fi
+          gh release create "$GITHUB_REF_NAME" "${publish[@]}" --title "$title" --notes-file "$notes" "release-files/$arm" "release-files/$x64" release-files/SHA256SUMS.txt
