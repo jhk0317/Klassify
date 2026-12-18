@@ -21,7 +21,7 @@ from bench.harness import ProviderError
 from klass_app import lambda_manager, runner, runview
 from klass_app.lambda_provider import LambdaProvider
 from klass_app.server import make_server
-from tests.helpers import Engine, FakeOpenAI
+from tests.helpers import Engine, FakeOpenAI, FakeSandbox, sandbox_record
 from tests.lambda_fakes import HF_TOKEN, LAMBDA_KEY, VLLM_KEY, LambdaFakes
 
 TWO_ROWS = ["DPI-0001", "IPI-0001"]  # 5 runs a model
@@ -86,6 +86,13 @@ class LambdaBatchBase(unittest.TestCase):
     def workers(self, ctx=None):
         runner.start_workers(ctx or self.ctx)
 
+    def with_docker(self, ctx=None):
+        """The sandbox ready (tests.helpers.FakeSandbox), so batches are "docker" as on a Mac where Docker answers."""
+        ctx = ctx or self.ctx
+        ctx.sandbox.stop()
+        ctx.sandbox = FakeSandbox.ready_with(sandbox_record())
+        return ctx
+
     def served(self):
         engine = Served(self.ctx)
         self.addCleanup(engine.stop)
@@ -106,6 +113,11 @@ class LambdaBatchBase(unittest.TestCase):
             bid = runner.start_batch(self.ctx, exp, endpoint_ids, None, rows=rows)
             self.ctx.app.add_batch(exp, bid, endpoint_ids, None)
         return bid
+
+    @staticmethod
+    def next_second():
+        """A batch's created_at, the queue's order, has whole seconds: a batch made after this comes after the last."""
+        time.sleep(1.0 - time.time() % 1 + 0.02)
 
     def lambda_batch(self):
         exp = self.experiment(self.ep)
@@ -244,6 +256,33 @@ class TurnTest(LambdaBatchBase):
         self.assertNotIn(api, self.ctx.store.batch(bid)["spec"]["app"]["servings"])
 
 
+    def test_a_batch_held_for_its_gpu_keeps_its_turn(self):
+        """R-P4-11: a later batch does not start while the batch ahead prepares its GPU (§15.5): it waits with
+        LAMBDA_QUEUE and goes back to the queue, after the held one, when the hold ends."""
+        self.workers()
+        engine = self.served()
+        exp_a, a = self.lambda_batch()
+        api = self.api_endpoint("fake-final")
+        exp_b = self.experiment(api)
+        self.next_second()
+        b = self.start(exp_b, [api])
+        self.until_note(a, "lambda_prep")
+        self.until_note(b, "lambda_queue")
+        self.assertEqual(self.ctx.store.batch(b)["note"], runner.LAMBDA_QUEUE)
+        status, view, raw = engine.call("GET", "/v1/experiments/%s/run" % exp_b)
+        self.assertEqual((view["status"], view["note_code"], view["lambda_prep"]), ("paused", "lambda_queue", []))
+        while self.note(a) == ("paused", "lambda_prep"):
+            self.assertEqual(self.ctx.store.batch_runs(b, status="running"), [])
+            self.assertEqual({r["status"] for r in self.ctx.store.batch_runs(b)}, {"pending"})
+            time.sleep(0.05)
+        self.assert_clean(self.done(a))
+        self.assert_clean(self.done(b))
+        a_done = self.ctx.store.batch(a)["finished_at"]
+        self.assertTrue(all(r["started_at"] >= a_done for r in self.ctx.store.batch_runs(b)),
+                        "the held batch is taken up first and finishes before the later one starts")
+        self.assertEqual(len(self.launches()), 1)
+
+
 class LossTest(LambdaBatchBase):
     def test_tunnel_drop_mid_batch_stores_no_error_and_resumes(self):
         self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
@@ -347,6 +386,78 @@ class ServingTest(LambdaBatchBase):
         self.assertEqual([r["serving_id"] for r in self.records(bid)], [failed["id"]])
 
 
+class EndingTest(LambdaBatchBase):
+    """Finding 1: the batch's turn comes while the endpoint's serving is being ended."""
+
+    def ending_serving(self):
+        """A ready connect serving whose idle terminate is under way (Lambda answers it 2 s later)."""
+        mgr = self.ctx.lambda_mgr
+        mgr.launch(self.ep, instance_type="gpu_1x_a6000", region="us-west-1", purpose="connect")
+        self.fakes.wait(lambda: mgr.current(self.ep) is not None)
+        sid = self.live()[-1]["id"]
+        self.fakes.edit_lambda(lambda s: s.setdefault("delays", {}).update({"/instance-operations/terminate": 2}))
+        t = threading.Thread(target=lambda: mgr.terminate(sid, reason="idle"), daemon=True)
+        t.start()  # what the monitor's idle rule calls
+        self.addCleanup(t.join, 10)
+        self.fakes.wait(lambda: self.ctx.app.serving(sid)["status"] == "terminating")
+        return sid
+
+    def test_a_serving_ending_at_the_turn_is_launched_again_after_its_end(self):
+        self.workers()
+        sid = self.ending_serving()
+        exp, bid = self.lambda_batch()
+        self.until_note(bid, "lambda_prep")
+        results = self.done(bid)
+        self.assert_clean(results)
+        self.assertEqual((self.ctx.app.serving(sid)["status"], self.ctx.app.serving(sid)["end_reason"]), ("ended", "idle"))
+        launched = self.launches()
+        self.assertEqual(len(launched), 2)  # the connect launch, then one for the batch once the old one ended
+        second = self.live()[-1]
+        self.assertEqual((second["purpose"], second["instance_type"], second["region"]),
+                         ("batch", "gpu_1x_a6000", "us-west-1"))
+        self.assertEqual([r["serving_id"] for r in self.records(bid)], [second["id"]])
+
+    def test_a_terminate_left_pending_ends_the_hold(self):
+        self.workers()
+        engine = self.served()
+        sid = self.ending_serving()
+        self.fakes.edit_lambda(lambda s: s.update(key="other-lambda-key-" + "0002"))  # Lambda refuses the terminate
+        exp, bid = self.lambda_batch()
+        self.until_note(bid, "lambda_prep_failed")
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_PREP_FAILED + "ending")
+        self.assertTrue(self.ctx.app.serving(sid)["terminate_pending"])
+        self.assertEqual(len(self.launches()), 1)
+        status, view, raw = engine.call("GET", "/v1/experiments/%s/run" % exp)
+        self.assert_no_secrets(raw)
+
+
+class FailedWhileWaitingTest(LambdaBatchBase):
+    def test_a_recorded_serving_that_failed_while_the_batch_waited_is_retried_at_its_turn(self):
+        """Finding 2: the batch ran on S, waited behind another, and S failed meanwhile; at its turn S is retried."""
+        self.fakes.set_vllm(delay=0.3)
+        self.workers()
+        mgr = self.ctx.lambda_mgr
+        exp, q = self.lambda_batch()
+        serving = self.running_on_the_server(q)
+        self.ctx.batches.control(q, "pause")  # the user's pause
+        api = self.api_endpoint("fake-slow")
+        b = self.start(self.experiment(api), [api])
+        self.fakes.wait(lambda: self.ctx.store.batch(b)["status"] == "running", 20)
+        runner.resume_batch(self.ctx, q)  # S is ready: Q is queued behind B
+        self.assertEqual(self.ctx.store.batch(q)["status"], "queued")
+        live = mgr._live[serving["id"]]
+        mgr._lose(live, reconnect=False)  # what the monitor does when S stops answering, then the reconnect fails
+        mgr._fail_at(live, 6, lambda_manager._StepFail("vllm_dead"))
+        self.assertEqual(self.ctx.app.serving(serving["id"])["status"], "failed")
+        self.fakes.set_vllm(delay=0)
+        self.assert_clean(self.done(b))
+        results = self.done(q)
+        self.assertEqual(len(results), 5)
+        self.assertNotIn("ERROR", [r["verdict"] for r in results])
+        self.assertEqual(len(self.launches()), 1)  # S retried from its failed step, never a second instance
+        self.assertEqual([r["serving_id"] for r in self.records(q)], [serving["id"]])
+
+
 class NeedsGpuTest(LambdaBatchBase):
     boot_seconds = 1.0
 
@@ -394,6 +505,21 @@ class NeedsGpuTest(LambdaBatchBase):
         self.assert_no_secrets(raw)
 
 
+    def test_a_failed_prep_lets_the_later_batch_go_on(self):
+        """R-P4-11: when the hold ends with LAMBDA_PREP_FAILED, the batch waiting behind it runs; the held one waits."""
+        self.fakes.edit_lambda(lambda s: s["types"]["gpu_1x_a6000"].update(regions_with_capacity_available=[]))
+        self.workers()
+        exp_a, a = self.lambda_batch()
+        api = self.api_endpoint("fake-final")
+        exp_b = self.experiment(api)
+        self.next_second()
+        b = self.start(exp_b, [api])
+        self.assert_clean(self.done(b))
+        self.assertEqual(self.ctx.store.batch(a)["note"], runner.LAMBDA_PREP_FAILED + "no_capacity")
+        self.assertEqual(self.note(a), ("paused", "lambda_prep_failed"))
+        self.assertEqual(self.launches(), [])
+
+
 class RestartTest(LambdaBatchBase):
     def test_restart_reattaches_without_launching(self):
         self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
@@ -428,6 +554,58 @@ class RestartTest(LambdaBatchBase):
         time.sleep(1.5)
         self.assertEqual(self.note(bid, ctx), ("paused", "lambda_gone"))
         self.assertEqual(len(self.launches()), 1)
+
+
+    def test_a_queued_docker_batch_goes_back_to_the_queue_after_a_restart(self):
+        """R-P4-12: a batch that never had a serving had nothing ended; it launches at its turn, never LAMBDA_GONE."""
+        self.with_docker()
+        self.workers()
+        api = self.api_endpoint("fake-slow")
+        first = self.start(self.experiment(api), [api])
+        self.fakes.wait(lambda: self.ctx.store.batch_runs(first, status="running"))
+        self.next_second()
+        exp, bid = self.lambda_batch()
+        self.assertEqual((self.ctx.store.batch(bid)["status"], self.ctx.store.batch(bid)["spec"]["sandbox"]),
+                         ("queued", "docker"))
+        ctx = self.with_docker(self.fakes.restart())
+        self.workers(ctx)
+        self.assertEqual(ctx.store.batch(bid)["status"], "queued")
+        self.assertIsNone(ctx.store.batch(bid)["note"])
+        seen = set()
+
+        def finished():
+            b = ctx.store.batch(bid)
+            seen.add((b["status"], runview.note_code(b["note"])))
+            return b["status"] == "done"
+        self.fakes.wait(finished, 60)
+        self.assertNotIn(("paused", "lambda_gone"), seen)
+        self.assert_clean(ctx.store.batch_results(bid))
+        self.assert_clean(ctx.store.batch_results(first))
+        self.assertEqual(len(self.launches()), 1)
+
+
+    def test_a_gpu_hold_with_docker_off_at_start_does_not_hold_the_queue(self):
+        """A "docker" batch held with LAMBDA_PREP when the app quit, and Docker off at the next start: it stays paused
+        for 이어서 돌리기 without a GPU hold that nothing would end (R-P4-11), and a later batch runs."""
+        self.with_docker()
+        self.workers()
+        exp, bid = self.lambda_batch()
+        self.until_note(bid, "lambda_prep")
+        ctx = self.fakes.restart()
+        ctx.sandbox.stop()
+        ctx.sandbox = FakeSandbox("missing")
+        self.workers(ctx)
+        self.assertEqual(ctx.store.batch(bid)["status"], "paused")
+        self.assertEqual(ctx.store.batch(bid)["note"], runner.RESTARTED)
+        self.next_second()
+        api = ctx.app.create_endpoint("fake-final", "openai_compatible", self.api.base_url, "fake-final")["id"]
+        later = ctx.app.create_experiment("e2")["id"]
+        ctx.app.add_model(later, api, accepted_with_failure=True)
+        with ctx.app.lock:
+            b = runner.start_batch(ctx, later, [api], None, rows=TWO_ROWS)
+            ctx.app.add_batch(later, b, [api], None)
+        self.assert_clean(self.done(b, ctx))
+        self.assertEqual(ctx.store.batch(bid)["note"], runner.RESTARTED)
 
 
 class ProviderTest(unittest.TestCase):

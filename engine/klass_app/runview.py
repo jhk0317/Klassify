@@ -35,6 +35,7 @@ NOTE_CODES = ((re.compile(re.escape(runner.SANDBOX_PREP_FAILED)), "sandbox_prep_
               (re.compile(re.escape(runner.LAMBDA_PREP)), "lambda_prep"),
               (re.compile(re.escape(runner.LAMBDA_PAUSED)), "lambda_paused"),
               (re.compile(re.escape(runner.LAMBDA_GONE)), "lambda_gone"),
+              (re.compile(re.escape(runner.LAMBDA_QUEUE)), "lambda_queue"),
               (re.compile(r"Paused: (\w+: )?HTTP (401|403)\b"), "key_rejected"),
               (re.compile(r"Paused: (\w+: )?HTTP 402\b"), "no_credit"), (re.compile(r"Paused: rejected:"), "rejected"),
               (re.compile(r"The scheduler hit an error"), "scheduler"), (re.compile(r"Couldn't start"), "scheduler"))
@@ -169,10 +170,11 @@ def _review_cost(review):
 
 
 def _lambda_view(ctx, batch, labels):
-    """The batch's GPU servers. lambda_prep: for a running or paused batch, each Lambda endpoint of it that is not ready,
-    with its live serving's id, state, step and reason (none live: nulls, and the reason of a LAMBDA_PREP_FAILED note).
-    gpu: what the live servings of its Lambda endpoints bill now, {cents_per_hour, spent_cents}, or None when none
-    bills. No IP and no key: the manager's ServingView carries neither."""
+    """The batch's GPU servers. lambda_prep: for a running or paused batch (not one waiting with LAMBDA_QUEUE), each
+    Lambda endpoint of it that is not ready, with its live serving's id, state, step and reason (none live: nulls, and
+    the reason of a LAMBDA_PREP_FAILED note). gpu: what the live servings of its Lambda endpoints bill now,
+    {cents_per_hour, spent_cents}, or None when none bills. No IP and no key: the manager's ServingView carries
+    neither."""
     mgr = ctx.lambda_mgr
     endpoint_ids = runner.lambda_endpoint_ids(batch["spec"])
     if mgr is None or not endpoint_ids:
@@ -188,8 +190,9 @@ def _lambda_view(ctx, batch, labels):
                 billing = True
                 per_hour += v["price_cents_per_hour"] or 0
                 spent += v["spent_cents"] or 0
-        if batch["status"] not in ("running", "paused") or mgr.current(endpoint_id) is not None:
-            continue
+        if batch["status"] not in ("running", "paused") or note == runner.LAMBDA_QUEUE \
+                or mgr.current(endpoint_id) is not None:
+            continue  # a batch waiting behind another's GPU preparation has not had its turn
         label = labels.get(endpoint_id) or (ctx.app.endpoint(endpoint_id) or {}).get("label")
         last = views[-1] if views else None
         prep.append({"endpoint_id": endpoint_id, "label": label,

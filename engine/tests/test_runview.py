@@ -267,7 +267,7 @@ class RollupTest(RunViewBase):
                  (runner.SANDBOX_LOST, "sandbox_lost"), (None, None), ("", None),
                  (runner.LAMBDA_PREP, "lambda_prep"), (runner.LAMBDA_PREP_FAILED + "no_capacity", "lambda_prep_failed"),
                  (runner.LAMBDA_PREP_FAILED + "stalled", "lambda_prep_failed"), (runner.LAMBDA_PAUSED, "lambda_paused"),
-                 (runner.LAMBDA_GONE, "lambda_gone"),
+                 (runner.LAMBDA_GONE, "lambda_gone"), (runner.LAMBDA_QUEUE, "lambda_queue"),
                  ("Paused: ProviderError: HTTP 401 from http://127.0.0.1:41000: bad", "key_rejected")]
         self.assertEqual((runner.SANDBOX_PREP, runner.SANDBOX_PREP_FAILED, runner.SANDBOX_LOST),
                          ("Preparing the sandbox before this batch starts.", "The sandbox could not be prepared: ",
@@ -275,6 +275,7 @@ class RollupTest(RunViewBase):
         self.assertEqual((runner.LAMBDA_PREP, runner.LAMBDA_PREP_FAILED, runner.LAMBDA_PAUSED, runner.LAMBDA_GONE),
                          ("Preparing the GPU server before this batch goes on.", "The GPU server could not be prepared: ",
                           "Paused: the GPU server stopped answering.", "Paused: the GPU instance is gone."))
+        self.assertEqual(runner.LAMBDA_QUEUE, "Waiting: the batch ahead is preparing its GPU server.")
         exp, eps = self.experiment("m")
         for i, (note, code) in enumerate(cases):
             self.batch(exp, eps, [run()], status="paused", note=note, created=i)

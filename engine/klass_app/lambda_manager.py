@@ -298,6 +298,7 @@ class LambdaManager:
         self._live: Dict[str, _Live] = {}
         self._by_endpoint: Dict[str, Optional[str]] = {}  # endpoint id -> its live serving (None: one is being made)
         self._callbacks: Dict[str, list] = {"ready": [], "lost": [], "failed": []}
+        self._relaunch: set = set()  # endpoints demand() found ending: launched again once that serving has ended
         self._client_key: Optional[str] = None
         self._client_obj: Optional[_Tracked] = None
         self._ssh_key_cache: Optional[dict] = None
@@ -563,6 +564,11 @@ class LambdaManager:
           ("needs_gpu", "no_capacity")  that type has no stock anywhere, or the endpoint never had a serving: the user
                                    picks a GPU (the GPU table)
           ("failed", code)         a stalled serving ("stalled": it must be ended first), or Lambda or the launch refused
+        A serving being ended (an idle or sleep end, a terminate Lambda has not confirmed) is "preparing": the endpoint
+        is launched again, as above, once it has ended, and a refusal then comes as on_failed(endpoint_id, reason); a
+        terminate that stays pending comes as on_failed(endpoint_id, "ending"). An end by the user, abort, quit or a
+        gone instance launches nothing: on_lost "gone" tells the batch, which waits for the user (F6). Nothing here
+        waits for a terminate.
         Never call it while holding ctx.app.lock or ctx.batches.cv: it may call Lambda and write serving rows."""
         if self.current(endpoint_id) is not None:
             return "ready", None
@@ -574,6 +580,9 @@ class LambdaManager:
             live = self._live.get(sid) if sid else None
             status = live.status if live is not None else None
             idle = live is not None and not live.working and not live.ending
+            if live is not None and (live.ending or live.terminate_pending or status == "terminating"):
+                self._relaunch.add(endpoint_id)  # _end launches again; under this lock, so no end slips between
+                return "preparing", None
         if present:
             if status == "stalled":
                 return "failed", "stalled"
@@ -587,6 +596,17 @@ class LambdaManager:
                         return "failed", str(e)
             return "preparing", None
         return self._launch_again(endpoint_id)
+
+    def _relaunch_after_end(self, endpoint_id: str) -> None:
+        """The serving a demand found ending has ended: launch again, in this thread of its own; a refusal is on_failed,
+        as a demand's refusal would be."""
+        try:
+            state, reason = self._launch_again(endpoint_id)
+        except Exception:  # noqa: BLE001  told as a failure: the held batch must not wait for nothing
+            traceback.print_exc(file=sys.stderr)
+            state, reason = "failed", "error"
+        if state in ("needs_gpu", "failed"):
+            self._fire("failed", endpoint_id, reason or state)
 
     def _launch_again(self, endpoint_id: str) -> Tuple[str, Optional[str]]:
         rows = self.ctx.app.servings(endpoint_id)
@@ -746,6 +766,11 @@ class LambdaManager:
                     self._client().terminate([instance_id])
                 except (LambdaError, _StepFail) as e:
                     if getattr(e, "code", None) != "not_found":  # not found: already gone, which is what we want
+                        with self._lock:
+                            wanted = endpoint_id in self._relaunch
+                            self._relaunch.discard(endpoint_id)
+                        if wanted:  # a batch held for it waits on this end: it stops waiting (demand())
+                            self._fire("failed", endpoint_id, "ending")
                         return False
             self._end(serving_id, endpoint_id, reason)
             return True
@@ -770,11 +795,18 @@ class LambdaManager:
             pass
         with self._cond:
             self._live.pop(serving_id, None)
+            wanted = False
             if self._by_endpoint.get(endpoint_id) == serving_id:
                 del self._by_endpoint[endpoint_id]
+                wanted = endpoint_id in self._relaunch and not self._stopped
+                self._relaunch.discard(endpoint_id)
             self._cond.notify_all()
-        if not already and reason in TELL_ON_END:
-            self._fire("lost", endpoint_id, "gone")
+        if reason in TELL_ON_END:  # F6: launched again only when the user resumes
+            if not already or wanted:
+                self._fire("lost", endpoint_id, "gone")
+        elif wanted:  # an idle or sleep end under a batch's demand: launched again, never in the ending thread
+            threading.Thread(target=self._relaunch_after_end, args=(endpoint_id,), name="lambda-relaunch-" + endpoint_id,
+                             daemon=True).start()
         return not already
 
     def keep(self, serving_id: str) -> dict:
