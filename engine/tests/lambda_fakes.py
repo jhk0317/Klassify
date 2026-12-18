@@ -28,6 +28,29 @@ DIGEST = IMAGE.split("@", 1)[1]
 _VARS = ("KLASS_LAMBDA_BASE_URL", "KLASS_HF_BASE_URL", "KLASS_SSH")
 
 
+def add_lambda_endpoint(ctx, repo, vllm_key, **overrides):
+    """Runs the Hugging Face check for repo (on whatever KLASS_HF_BASE_URL names) and creates the Lambda endpoint the way
+    the route will, with vllm_key as its server key. The live test (tests/lambda_live.py) uses it too."""
+    min_context = ctx.probes.env()["longest_chars"] + CONTEXT_HEADROOM_TOKENS
+    check = hf_check.check(repo, ctx.secrets.get("huggingface"), min_context=min_context)
+    if check["blocks"]:
+        raise AssertionError("the check blocked %s: %s" % (repo, check["blocks"]))
+    max_len = min(check["max_context"], 32768)
+    config = {"repo": repo, "revision": check["sha"], "vllm_version": VLLM_VERSION, "image_digest": DIGEST,
+              "dtype": check["dtype"], "max_model_len": max_len, "max_model_len_reduced": max_len < check["max_context"],
+              "gpu_memory_utilization": 0.9, "tool_call_parser": check["parser"], "parser_auto": True,
+              "reasoning_parser": check["reasoning_parser"],
+              "generation_config": {"mode": "auto", "defaults": check["generation_defaults"]},
+              "quantization": check["quantization"], "weights_bytes": check["weights_bytes"],
+              "download_bytes": check["download_bytes"], "tensor_heads": check["attention_heads"],
+              "kv_bytes_per_token": check["kv_bytes_per_token"], "kv_heads": check["kv_heads"], "max_context": check["max_context"],
+              "token_needed": bool(check["private"] or check["gated"])}
+    config.update(overrides)
+    endpoint = ctx.app.add_lambda_endpoint(config)
+    ctx.secrets.set("endpoint:" + endpoint["id"], vllm_key)
+    return endpoint
+
+
 def _lines(path):
     if not os.path.exists(path):
         return []
@@ -98,25 +121,7 @@ class LambdaFakes:
         """Runs the Hugging Face check on the fake Hub and creates the Lambda endpoint the way the route will (the
         parser it picked, the largest context up to 32768); overrides change config fields (another dtype
         makes another endpoint of the same repository). Its vLLM key is set."""
-        ctx = self.context
-        min_context = ctx.probes.env()["longest_chars"] + CONTEXT_HEADROOM_TOKENS
-        check = hf_check.check(repo, ctx.secrets.get("huggingface"), min_context=min_context)
-        if check["blocks"]:
-            raise AssertionError("the fake check blocked %s: %s" % (repo, check["blocks"]))
-        max_len = min(check["max_context"], 32768)
-        config = {"repo": repo, "revision": check["sha"], "vllm_version": VLLM_VERSION, "image_digest": DIGEST,
-                  "dtype": check["dtype"], "max_model_len": max_len, "max_model_len_reduced": max_len < check["max_context"],
-                  "gpu_memory_utilization": 0.9, "tool_call_parser": check["parser"], "parser_auto": True,
-                  "reasoning_parser": check["reasoning_parser"],
-                  "generation_config": {"mode": "auto", "defaults": check["generation_defaults"]},
-                  "quantization": check["quantization"], "weights_bytes": check["weights_bytes"],
-                  "download_bytes": check["download_bytes"], "tensor_heads": check["attention_heads"],
-                  "kv_bytes_per_token": check["kv_bytes_per_token"], "kv_heads": check["kv_heads"], "max_context": check["max_context"],
-                  "token_needed": bool(check["private"] or check["gated"])}
-        config.update(overrides)
-        endpoint = ctx.app.add_lambda_endpoint(config)
-        ctx.secrets.set("endpoint:" + endpoint["id"], VLLM_KEY)
-        return endpoint
+        return add_lambda_endpoint(self.context, repo, VLLM_KEY, **overrides)
 
     @staticmethod
     def wait(pred, timeout=10.0):
