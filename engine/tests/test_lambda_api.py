@@ -164,6 +164,15 @@ class LambdaApiTest(unittest.TestCase):
         methods = [c["method"] for c in self._calls() if c["path"].startswith("/ssh-keys") and c["method"] != "GET"]
         self.assertEqual(methods, ["POST", "DELETE", "POST"])
 
+    def test_edit_replaces_the_state_file_whole(self):  # M8: a reader (the e2e's, the delay's) never sees half of it
+        with open(self.state, encoding="utf-8") as reader:
+            fake_lambda_api.edit(self.state, lambda s: s.update(next_id=99))
+            self.assertEqual(json.load(reader)["next_id"], 1)  # the file it opened was replaced, not rewritten under it
+        with open(self.state, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["next_id"], 99)
+        self.assertEqual(sorted(n for n in os.listdir(self.dir) if n.startswith("state.json")),
+                         ["state.json", "state.json.lock"])  # no temporary file left behind
+
     def test_a_fresh_state_does_not_leak_into_the_defaults(self):
         import copy
         before = copy.deepcopy(fake_lambda_api.DEFAULT_STATE)

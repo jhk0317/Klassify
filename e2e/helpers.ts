@@ -129,13 +129,20 @@ export function editFakeState(state: string, change: (st: Record<string, any>) =
   editFakeAgentDojo(state, change);
 }
 
-/** The lines of a fake's calls file, parsed. A missing file is no calls. */
+/** The lines of a fake's calls file, parsed. A missing file is no calls; a last line with no newline yet is one the fake
+ *  is still writing, left for the next read. Any other failure (a whole line that does not parse, a read that fails) is
+ *  thrown, never read as no calls. */
 export function fakeCalls(file: string): Array<Record<string, any>> {
+  let text: string;
   try {
-    return readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  } catch {
-    return [];
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw e;
   }
+  const lines = text.split("\n");
+  lines.pop(); // after the last newline: "" when the file ends with one, else a line still being written
+  return lines.filter((l) => l.trim() !== "").map((l) => JSON.parse(l));
 }
 
 const FAKE_SSH = join(ROOT, "engine", "tests", "fake_ssh.py");

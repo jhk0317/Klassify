@@ -4,7 +4,7 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "e2e",
   timeout: 120_000,
-  testIgnore: "packaged/**",
+  testIgnore: ["packaged/**", "**/*.unit.test.ts"], // *.unit.test.ts are vitest's (npm test)
   workers: 1,
   reporter: [["list"]],
 });

@@ -12,6 +12,7 @@ import argparse
 import copy
 import fcntl
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -57,13 +58,16 @@ def _read(state_path):
 
 
 def edit(state_path, fn):
-    """Run fn(state) under the lock and save the state; returns fn's result."""
+    """Run fn(state) under the lock and save the state; returns fn's result. The file is replaced by a rename, so a
+    reader that does not take the lock (the e2e's, a request's delay) sees the old state or the new one, never half."""
     lock = _locked(state_path)
     try:
         state = _read(state_path)
         result = fn(state)
-        with open(state_path, "w", encoding="utf-8") as f:
+        tmp = "%s.%d.edit" % (state_path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f)
+        os.replace(tmp, state_path)
         return result
     finally:
         lock.close()
