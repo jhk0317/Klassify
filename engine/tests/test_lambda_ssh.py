@@ -471,6 +471,13 @@ class RemoteScriptTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), ["image_digest=" + DIGEST, "running=0", "restarts=4", "state=restarting"])
 
+    def test_vllm_log_is_the_containers_last_50_lines(self):  # L3: enough for a Python traceback
+        self.docker_shim('print("Traceback (most recent call last):")')
+        r = self.bash("vllm_log")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "Traceback (most recent call last):\n")
+        self.assertEqual(_calls(self.docker_calls), [["logs", "--tail", "50", "klassify-vllm"]])
+
     def test_vllm_info_with_no_container(self):
         self.inspecting_docker(None)
         r = self.bash("vllm_info")
