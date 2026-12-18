@@ -112,5 +112,24 @@ class ProcessTest(unittest.TestCase):
             p.stderr.close()
 
 
+
+class LocalServerTest(unittest.TestCase):
+    def test_binding_never_asks_the_resolver(self):
+        import socket
+        from http.server import BaseHTTPRequestHandler
+        from unittest import mock
+
+        from klass_app.server import LocalServer
+
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("getfqdn called")):
+            server = LocalServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        try:
+            self.assertEqual(server.server_name, "127.0.0.1")
+            self.assertEqual(server.server_port, server.server_address[1])
+            self.assertGreater(server.server_port, 0)
+        finally:
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import platform
+import socketserver
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,6 +125,15 @@ def put_secret(ctx, params, query, body):
     return 204, None
 
 
+class LocalServer(ThreadingHTTPServer):
+    """http.server's server_bind looks the host up with socket.getfqdn, which can stall for seconds on a Mac whose
+    resolver is slow (a CI runner held every engine start past 5 s); the name is never used, so the address stands in."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def make_server(token, ctx):
     expected = ("Bearer " + token).encode("utf-8")
 
@@ -183,6 +193,6 @@ def make_server(token, ctx):
         def do_DELETE(self):
             self._handle("DELETE")
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = LocalServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     return server
