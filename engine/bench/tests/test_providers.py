@@ -1,7 +1,11 @@
 import json
+import os
+import socket
 import threading
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 from bench import providers as P
 from bench.harness import ProviderError
@@ -439,6 +443,59 @@ class ProvidersTest(unittest.TestCase):
         with self.assertRaises(ProviderError) as cm:
             self.make("oai")({"messages": [], "tools": [], "tool_choice": "auto"})
         self.assertIn("500", str(cm.exception))
+
+    def proxy_env(self, proxy_url):
+        """HTTP_PROXY/http_proxy set, NO_PROXY cleared, and urlopen's cached opener dropped so it reads them."""
+        env = {k: v for k, v in os.environ.items() if k.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+        env.update(HTTP_PROXY=proxy_url, http_proxy=proxy_url)
+        patches = [mock.patch.dict(os.environ, env, clear=True), mock.patch.object(urllib.request, "_opener", None)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_loopback_provider_never_goes_through_a_proxy(self):
+        """A model served on this machine (the desktop app's tunnel to its GPU server, on 127.0.0.1): a system or env
+        proxy must not see its requests or its key, nor stand between the two."""
+        with socket.socket() as s:  # a port nothing listens on: the proxy is dead
+            s.bind(("127.0.0.1", 0))
+            dead = s.getsockname()[1]
+        self.proxy_env(f"http://127.0.0.1:{dead}")
+        Fake.reply = (200, {"choices": [{"finish_reason": "stop", "message": {"content": "direct"}}]})
+        self.assertEqual(self.make("oai")({"messages": [], "tools": []})["content"], "direct")
+        self.assertEqual((Fake.seen[0]["path"], Fake.seen[0]["headers"]["authorization"]), ("/v1/chat/completions", "Bearer k-oai"))
+        local = [dict(p, base_url=p["base_url"].replace("127.0.0.1", "localhost")) if p["id"] == "oai" else p for p in self.providers]
+        out = P.make_provider("oai", "m1", {}, None, providers=local, env=self.env, catalog={})({"messages": [], "tools": []})
+        self.assertEqual(out["content"], "direct")
+        Fake.reply = (200, {"data": [{"id": "m1"}]})
+        self.assertEqual(P.provider_models("oai", providers=self.providers, env=self.env, use_cache=False), ["m1"])
+        self.assertEqual([s["path"] for s in Fake.seen], ["/v1/chat/completions", "/v1/chat/completions", "/v1/models"])
+
+    def test_a_remote_provider_still_honours_the_proxy(self):
+        seen = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                seen.append((self.path, self.headers.get("Authorization")))
+                data = json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": "via proxy"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        self.proxy_env(f"http://127.0.0.1:{proxy.server_address[1]}")
+        remote = [dict(p, base_url="http://provider.example/v1") if p["id"] == "oai" else p for p in self.providers]
+        out = P.make_provider("oai", "m1", {}, None, providers=remote, env=self.env, catalog={})({"messages": [], "tools": []})
+        self.assertEqual(out["content"], "via proxy")
+        self.assertEqual(seen, [("http://provider.example/v1/chat/completions", "Bearer k-oai")])
+        self.assertEqual(Fake.seen, [])
 
     def test_direct_provider_records_itself_as_the_endpoint(self):
         p = self.make("oai", "m1")

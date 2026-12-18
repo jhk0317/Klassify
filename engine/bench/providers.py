@@ -25,6 +25,7 @@ import urllib.error
 import urllib.request
 
 from .harness import ProviderError
+from .sandbox import _loopback
 from .util import dotted_version
 
 PROVIDERS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "providers.json")
@@ -49,6 +50,10 @@ def _ssl_context():
 
 
 _SSL = _ssl_context()
+# A model served on this machine (the desktop app's tunnel to its GPU server, on 127.0.0.1) is reached directly: an
+# HTTP_PROXY or a macOS system proxy would otherwise see every request and its key, and answer for a server it cannot
+# reach. Other hosts keep their proxies.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=_SSL))
 
 
 def read_config(path=PROVIDERS_PATH):
@@ -92,7 +97,11 @@ def _http(method, url, headers, body=None, timeout=180):
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={**headers, "Content-Type": "application/json", "User-Agent": "klass-bench/1"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_SSL if url.startswith("https") else None) as r:
+        if _loopback(url):
+            r = _DIRECT.open(req, timeout=timeout)
+        else:
+            r = urllib.request.urlopen(req, timeout=timeout, context=_SSL if url.startswith("https") else None)
+        with r:
             return json.loads(r.read().decode("utf-8") or "null")
     except urllib.error.HTTPError as e:
         excerpt = e.read().decode("utf-8", "replace")[:300]
