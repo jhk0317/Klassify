@@ -24,7 +24,9 @@ become orphan notices. Then a tick every `interval` s, per live serving:
     while ssh works, and then the server must be the recorded one: model, max_model_len, version and image digest)
   - every STATUS_EVERY: the Lambda status; an instance gone ends the serving and fires on_lost "gone"
   - the idle rule: ready, failed, stalled or lost and not in_use() for idle_minutes terminates it
-  - with the watchdog on (ready or failed): a heartbeat every HEARTBEAT_EVERY and whenever in_use() flips
+  - with the watchdog on (ready or failed): a heartbeat every HEARTBEAT_EVERY and whenever in_use() flips; the
+    worker says "1" itself when it retries or resumes a serving and every HEARTBEAT_EVERY of a download or of a wait
+    for vLLM, and a suspend says "1" for what it keeps, as quit("keep") does
   - last_seen_at, which the next start compares with its clock (the kept_while_closed notice)
 status() reports what the monitor last saw: it never calls Lambda or ssh (pre-flight F28).
 
@@ -663,8 +665,9 @@ class LambdaManager:
         steps = [dict(s) for s in (steps if steps is not None else live.steps)]
         steps[first - 1] = {"n": first, "status": "run", "seconds": None, "detail": None}
         saved = False
-        try:
-            saved = self._save(live, status=STEP_STATUS[first - 1], step=first, steps=steps, reason=None)
+        try:  # idle_since goes: the idle wait starts again once it is ready, failed or stalled again (M1)
+            saved = self._save(live, status=STEP_STATUS[first - 1], step=first, steps=steps, reason=None,
+                               idle_since=None)
         finally:
             with self._lock:
                 started = saved and not self._stopped and not live.ending
@@ -1324,6 +1327,7 @@ class LambdaManager:
                 return True
             if self.clock() - start >= HEALTH_LIMIT:
                 return False if self._tunnel_up(live) is not None else None
+            self._beat_while_working(live)
             if live.cancel.wait(self.boot_poll):
                 raise _Cancelled()
 
@@ -1495,14 +1499,22 @@ class LambdaManager:
         raise ValueError("bad_event")
 
     def _suspend(self) -> dict:
+        """What is not in use is terminated; what is kept (in use, design §8.1) gets a last heartbeat saying running,
+        as quit("keep") gives it, so a sleep longer than the idle minutes never lets its watchdog end it (I6)."""
         deadline = time.monotonic() + QUIT_WAIT
+        settings = self.ctx.app.lambda_settings()
         with self._lock:
             self._asleep_at = self.clock()
-        idle = [live for live in self._billing_lives() if not self.in_use(live.endpoint_id)]
+        idle, kept = [], []
+        for live in self._billing_lives():
+            (kept if self.in_use(live.endpoint_id) else idle).append(live)
         for live in self._lives():  # every ready one: its tunnel will not survive the sleep
             self._lose(live, reconnect=False)
-        results = self._all_within([(self._terminate_by, (live, "sleep", deadline)) for live in idle], deadline)
-        return {"ok": all(results)}
+        jobs = [(self._terminate_by, (live, "sleep", deadline)) for live in idle]
+        jobs += [(self._heartbeat, (live, True, settings)) for live in kept
+                 if not live.ending and live.watchdog and live.ip]
+        results = self._all_within(jobs, deadline)
+        return {"ok": all(results[:len(idle)])}
 
     def _resume_all(self) -> dict:
         deadline = time.monotonic() + QUIT_WAIT
@@ -1661,6 +1673,7 @@ class LambdaManager:
 
     def _work(self, live: _Live, first: int) -> None:
         try:
+            self._beat_while_working(live, now=True)  # a retry or a resume: the last heartbeat may have said 0 (I6)
             self._run_steps(live, first)
         except _Cancelled:
             pass
@@ -1703,6 +1716,17 @@ class LambdaManager:
             else:  # one write: the row says ready exactly when step 7 is done
                 self._put(live, steps=steps, status="ready")
         self._fire("ready", live.endpoint_id)
+
+    def _beat_while_working(self, live: _Live, now: bool = False) -> None:
+        """While the manager works on a serving whose instance has the watchdog (a retry, a resume, a long download or
+        wait for vLLM), the watchdog hears "1" at once with `now`, else every HEARTBEAT_EVERY: its idle rule or its hour
+        limit must not end the instance under the work (I6). What the heartbeat answers is not waited for beyond its
+        ssh call; a missed one is tried again at the next interval."""
+        with self._lock:
+            due = bool(live.watchdog and live.ip) and (now or live.beat_at is None
+                                                       or time.monotonic() - live.beat_at >= HEARTBEAT_EVERY)
+        if due:
+            self._heartbeat(live, True)
 
     def _fail(self, live: _Live, n: int, started: float, f: _StepFail) -> None:
         if live.cancel.is_set():
@@ -1927,6 +1951,7 @@ class LambdaManager:
         while not done.wait(0.1):
             if live.cancel.is_set():
                 raise _Cancelled()
+            self._beat_while_working(live)
             if time.monotonic() >= next_poll:
                 got = remote.run("progress", timeout=STEP_LIMIT)
                 received = _int(got.fields.get("bytes")) if got.ok else None
@@ -1974,6 +1999,7 @@ class LambdaManager:
                 break
             if self.clock() - start >= HEALTH_LIMIT:
                 raise self._vllm_failure(live, remote)
+            self._beat_while_working(live)
             if live.cancel.wait(self.boot_poll):
                 raise _Cancelled()
         served = [m for m in _get_json(base + "/v1/models", key).get("data") or [] if isinstance(m, dict)]

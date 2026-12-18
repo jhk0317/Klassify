@@ -453,6 +453,83 @@ class PowerTest(MonitorTestBase):
             self.mgr.power("hibernate")
 
 
+class WorkingHeartbeatTest(MonitorTestBase):
+    """I6: with the watchdog on, the instance hears "1" whenever the manager works on a serving or keeps it through a
+    sleep, so its own idle rule or hour limit never ends it mid-retry, mid-download or asleep."""
+
+    def fail_at_vllm(self, ep):
+        self.fakes.set_step("vllm_start", code=1, err="docker: boom\n")
+        view = self.mgr.launch(ep["id"], purpose="batch", **A6000)
+        return self.until(view["id"], "failed")
+
+    def test_a_retry_from_failed_says_running(self):
+        ep = self.fakes.endpoint()
+        self.mgr.start()
+        sv = self.fail_at_vllm(ep)
+        ip = sv["ip"]
+        self.fakes.wait(lambda: ["0", "12", "20"] in self.heartbeats(ip))  # failed and unused: the watchdog may end it
+        self.fakes.wait(lambda: self.serving(sv["id"])["heartbeat_running"] is False)
+        mark = len(self.fakes.step_calls("heartbeat"))
+        self.fakes.clear_step("vllm_start")
+        self.mgr.retry(sv["id"])
+        self.fakes.wait(lambda: ["1", "12", "20"] in self.heartbeats(ip, after=mark), timeout=5)
+        self.until(sv["id"], "ready")
+
+    def test_a_long_download_says_running_every_heartbeat_interval(self):
+        self.patch(lambda_manager, "HEARTBEAT_EVERY", 0.2)
+        self.fakes.set_step("download", seconds=2.0)
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], purpose="batch", **A6000)
+        self.fakes.wait(lambda: self.serving(view["id"])["status"] == "downloading")
+        sv = self.until(view["id"], "ready")
+        beats = self.heartbeats(sv["ip"])
+        self.assertGreaterEqual(len(beats), 4, beats)  # step 4's, then the download's every 0.2 s
+        self.assertEqual({tuple(b) for b in beats}, {("1", "12", "20")})
+
+    def test_a_long_wait_for_vllm_says_running_every_heartbeat_interval(self):
+        self.patch(lambda_manager, "HEARTBEAT_EVERY", 0.2)
+        self.fakes.set_vllm(health=False)
+        ep = self.fakes.endpoint()
+        view = self.mgr.launch(ep["id"], purpose="batch", **A6000)
+        self.fakes.wait(lambda: self.serving(view["id"])["status"] == "starting")
+        ip = self.serving(view["id"])["ip"]
+        self.fakes.wait(lambda: len(self.heartbeats(ip)) >= 4, timeout=10)
+        self.fakes.set_vllm(health=True)
+        self.until(view["id"], "ready")
+        self.assertEqual({tuple(b) for b in self.heartbeats(ip)}, {("1", "12", "20")})
+
+    def test_suspend_says_running_for_what_it_keeps(self):
+        kept_ep, idle_ep = self.fakes.endpoint(), self.fakes.endpoint(dtype="float16")
+        kept, idle = self.launch_to(kept_ep), self.launch_to(idle_ep)
+        self.busy.add(kept_ep["id"])
+        mark = len(self.fakes.step_calls("heartbeat"))
+        self.assertEqual(self.mgr.power("suspend"), {"ok": True})
+        self.assertEqual(self.heartbeats(kept["ip"], after=mark), [["1", "12", "20"]])
+        self.assertEqual(self.heartbeats(idle["ip"], after=mark), [])  # terminated, not kept
+        self.assertEqual(self.serving(idle["id"])["status"], "ended")
+        self.assertTrue(self.serving(kept["id"])["heartbeat_running"])
+
+    def test_a_retried_serving_is_not_ended_idle_on_its_first_ready_tick(self):  # M1
+        t0 = self.clock.freeze()
+        self.ctx.app.set_lambda_settings({"idle_minutes": 10})
+        ep = self.fakes.endpoint()
+        self.mgr.start()
+        sv = self.fail_at_vllm(ep)
+        self.fakes.wait(lambda: self.serving(sv["id"])["idle_since"] == _iso(t0))
+        self.clock.advance(590)  # failed and unused for almost the idle minutes
+        self.ticked(sv["id"], t0 + 590)
+        self.assertEqual(self.serving(sv["id"])["status"], "failed")
+        self.fakes.clear_step("vllm_start")
+        self.mgr.retry(sv["id"])
+        self.until(sv["id"], "ready")
+        self.clock.advance(20)  # past the old idle start's limit, but just after the serving became ready again
+        self.fakes.wait(lambda: (lambda r: r["status"] == "ended" or r["last_seen_at"] == _iso(t0 + 610))(
+            self.serving(sv["id"])))
+        time.sleep(3 * self.mgr.interval)
+        row = self.serving(sv["id"])
+        self.assertEqual((row["status"], row["end_reason"], row["idle_since"]), ("ready", None, _iso(t0 + 610)))
+        self.assertIn(sv["instance_id"], self.fakes.instances())
+
 class StartTest(MonitorTestBase):
     def test_start_with_a_gone_instance(self):
         ep = self.fakes.endpoint()
