@@ -50,6 +50,30 @@ def _write_shim(directory, name, calls, tail=""):
     return path
 
 
+def _token_holders(token):
+    """Off macOS the helper's token check reads every other process's environment (/proc/<pid>/environ) and fails closed
+    on one it cannot read: when a download test sees token_left, this names those processes in the failure message."""
+    found = []
+    for name in os.listdir("/proc") if os.path.isdir("/proc") else []:
+        if not name.isdigit():
+            continue
+        path = "/proc/%s/environ" % name
+        if not os.access(path, os.R_OK):
+            continue
+        try:
+            with open(path, "rb") as f:
+                hit = token.encode() in f.read()
+            with open("/proc/%s/cmdline" % name, "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")[:120]
+        except OSError as e:
+            if os.path.exists(path):
+                found.append((name, "unreadable: %s" % e.__class__.__name__))
+            continue
+        if hit:
+            found.append((name, "holds the token: " + cmd))
+    return found
+
+
 def _calls(path):
     if not os.path.exists(path):
         return []
@@ -586,7 +610,7 @@ class RemoteScriptTest(unittest.TestCase):
 
     def test_download_never_puts_the_token_in_an_argv(self):
         r = self._download()
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, 0, (r.stderr, _token_holders(HF_TOKEN)))
         self.assertIn("token_cleared=1", r.stdout.splitlines())
         self.assertFalse(os.path.exists(os.path.join(self.hf, "token")))
         run = [c for c in _calls(self.docker_calls) if c[0] == "run"][0]
@@ -659,7 +683,7 @@ class RemoteScriptTest(unittest.TestCase):
     def test_a_download_that_leaves_no_weights_fails(self):  # L5: never on to vLLM with an empty snapshot
         self.docker_shim(self.hf_cli(("config.json", "pytorch_model.bin")))
         r = self.bash("download", IMAGE, REPO, SHA, *DOWNLOAD_EXCLUDE, stdin=HF_TOKEN + "\n", rootfs=True)
-        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(r.returncode, 4, (r.stderr, _token_holders(HF_TOKEN)))
         self.assertEqual(r.stdout.splitlines(), ["token_cleared=1", "weights=0"])
         self.assertIn("no .safetensors", r.stderr)
         self.assertNotIn(HF_TOKEN, r.stdout + r.stderr)
