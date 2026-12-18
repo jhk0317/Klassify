@@ -119,6 +119,26 @@ describe("runQuitFlow", () => {
     expect(f.calls).toEqual(["GET /v1/lambda/quit-plan"]);
   });
 
+  it("a notification that throws never stops the terminate (M4)", async () => {
+    const f = fake({ ...PLAN, action: "terminate" });
+    f.deps.notify = () => {
+      throw new Error("no notification center");
+    };
+    expect(await runQuitFlow(f.deps, { systemShutdown: false })).toBe("quit");
+    expect(f.calls).toEqual(["GET /v1/lambda/quit-plan", "POST /v1/lambda/quit"]);
+    expect(f.bodies[1]).toEqual({ action: "terminate" });
+  });
+
+  it("a notification that throws at shutdown still quits after a failed terminate (M4)", async () => {
+    const f = fake({ ...PLAN, action: "terminate" }, { json: { ok: false } });
+    f.deps.notify = () => {
+      throw new Error("no notification center");
+    };
+    expect(await runQuitFlow(f.deps, { systemShutdown: true })).toBe("quit");
+    expect(f.bodies.at(-1)).toEqual({ action: "terminate" });
+    expect(f.boxes).toHaveLength(0);
+  });
+
   it("system shutdown never shows a dialog", async () => {
     const ask = fake(PLAN);
     expect(await runQuitFlow(ask.deps, { systemShutdown: true })).toBe("quit");

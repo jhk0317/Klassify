@@ -60,8 +60,17 @@ async function fetchPlan(deps: QuitDeps): Promise<QuitPlan | null> {
   }
 }
 
+/** A notification is only news: one that cannot be shown never stops the terminate or the quit (M4). */
+function tell(deps: QuitDeps, body: string): void {
+  try {
+    deps.notify(ko.app.name, body);
+  } catch {
+    // Quitting goes on without it.
+  }
+}
+
 async function terminate(deps: QuitDeps, systemShutdown: boolean): Promise<void> {
-  deps.notify(ko.app.name, q.terminating);
+  tell(deps, q.terminating);
   let ok = false;
   try {
     const r = await within(deps.engine!("POST", "/v1/lambda/quit", { action: "terminate" }), TERMINATE_WAIT_MS);
@@ -71,7 +80,7 @@ async function terminate(deps: QuitDeps, systemShutdown: boolean): Promise<void>
   }
   if (ok) return;
   if (systemShutdown) {
-    deps.notify(ko.app.name, q.failed);
+    tell(deps, q.failed);
     return;
   }
   const box = await deps.showMessageBox({
