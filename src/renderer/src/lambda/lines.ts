@@ -1,4 +1,4 @@
-import { ApiError } from "../api";
+import { ApiError, lambdaInstanceTerminate, lambdaNoticeDismiss } from "../api";
 import ko from "../copy/ko";
 import type { ServerConfig, ServingView } from "./types";
 
@@ -53,5 +53,15 @@ export function stateWord(view: Pick<ServingView, "state" | "billable" | "idle_e
     case "lost": return w.lost;
     case "unknown": return w.unknown;
     default: return w.preparing;
+  }
+}
+
+/** Terminates an orphan instance. One already ended outside the app (instance_not_found) counts as gone: its notice is cleared. */
+export async function terminateOrphan(notice: { id: string; instance_id: string | null }): Promise<void> {
+  try {
+    await lambdaInstanceTerminate(notice.instance_id as string);
+  } catch (e) {
+    if (codeOf(e) !== "instance_not_found") throw e;
+    await lambdaNoticeDismiss(notice.id).catch((err) => { if (codeOf(err) !== "notice_not_found") throw err; });
   }
 }

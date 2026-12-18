@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { ApiError, lambdaInstanceTerminate, lambdaNoticeDismiss, lambdaServingStop } from "../api";
+import { ApiError, lambdaNoticeDismiss, lambdaServingStop } from "../api";
 import ko from "../copy/ko";
-import { codeOf, dollars, hoursMinutes, reasonText } from "../lambda/lines";
+import { codeOf, dollars, hoursMinutes, reasonText, terminateOrphan } from "../lambda/lines";
 import { useLambdaStatus } from "../lambda/LambdaStatus";
 import type { LambdaNotice } from "../lambda/types";
 import { Button } from "../ui/Button";
@@ -51,7 +51,7 @@ export function LambdaNotices() {
           x.kind === "kept_while_closed" && live
             ? () => run(x.id, () => lambdaServingStop(x.serving_id as string), () => setStopped((s) => add(s, x.id)))
             : x.kind === "orphan" && x.instance_id
-              ? () => run(x.id, () => lambdaInstanceTerminate(x.instance_id as string), () => setGone((s) => add(s, x.id)))
+              ? () => run(x.id, () => terminateOrphan(x), () => setGone((s) => add(s, x.id)))
               : null;
         return (
           <div key={x.id} className="lam-notice">

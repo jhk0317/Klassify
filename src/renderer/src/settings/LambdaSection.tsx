@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { lambdaInstanceTerminate, lambdaServingStop, lambdaSettings } from "../api";
+import { lambdaServingStop, lambdaSettings } from "../api";
 import ko from "../copy/ko";
-import { codeOf, dollars, reasonText, stateWord } from "../lambda/lines";
+import { codeOf, dollars, reasonText, stateWord, terminateOrphan } from "../lambda/lines";
 import { useLambdaStatus } from "../lambda/LambdaStatus";
 import type { LambdaSettings, LambdaSettingsPatch } from "../lambda/types";
 import { Button } from "../ui/Button";
@@ -23,6 +23,7 @@ export function LambdaSection() {
   const [saved, setSaved] = useState<LambdaSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
+  const [gone, setGone] = useState<Set<string>>(new Set());
   const section = useRef<HTMLElement>(null);
 
   // The pill links to #/settings/lambda: bring this section into view.
@@ -38,7 +39,7 @@ export function LambdaSection() {
   if (!status) return null;
   const settings = saved ?? status.settings;
   const rows = status.servings.filter((s) => s.billable);
-  const orphans = status.notices.filter((x) => x.kind === "orphan" && x.instance_id);
+  const orphans = status.notices.filter((x) => x.kind === "orphan" && x.instance_id && !gone.has(x.id));
   const now = Date.now();
 
   async function save(patch: LambdaSettingsPatch) {
@@ -88,7 +89,7 @@ export function LambdaSection() {
               <span className="lam-cell">{c.orphanState}</span>
               {x.price_cents_per_hour !== null && <span className="lam-cell">{c.perHour(dollars(x.price_cents_per_hour))}</span>}
               <span className="lam-cell">{c.noSpent}</span>
-              <Button onClick={() => stop(() => lambdaInstanceTerminate(x.instance_id as string))}>{c.terminate}</Button>
+              <Button onClick={() => stop(async () => { await terminateOrphan(x); setGone((g) => new Set(g).add(x.id)); })}>{c.terminate}</Button>
             </li>
           ))}
         </ul>

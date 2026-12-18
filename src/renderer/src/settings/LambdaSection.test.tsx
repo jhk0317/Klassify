@@ -88,6 +88,18 @@ describe("LambdaSection", () => {
     await waitFor(() => expect(api).toHaveBeenCalledWith("DELETE", "/v1/lambda/instances/i-9", undefined));
   });
 
+  it("an orphan already ended outside the app leaves the list when its terminate says instance_not_found", async () => {
+    const orphan = { id: "orphan-i-9", kind: "orphan", serving_id: null, instance_id: "i-9", instance_type: "gpu_1x_a6000", gpu: "A6000", price_cents_per_hour: 109, minutes_closed: null, spent_closed_cents: null, spent_total_cents: null, hours_limit: null };
+    const { api } = setup({ servings: [], notices: [orphan] as never }, (m, p) =>
+      p === "/v1/lambda/instances/i-9" ? { status: 404, json: { error: "instance_not_found" } }
+        : p === "/v1/lambda/notices/orphan-i-9" ? { status: 404, json: { error: "notice_not_found" } } : undefined);
+    fireEvent.click(within((await screen.findByText("앱 기록에 없음")).closest("li") as HTMLElement).getByRole("button", { name: "종료" }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("DELETE", "/v1/lambda/notices/orphan-i-9", undefined));
+    await waitFor(() => expect(screen.queryByText("앱 기록에 없음")).toBeNull());
+    expect(screen.getByText("켜져 있는 인스턴스가 없습니다")).toBeInTheDocument();
+    expect(screen.queryByText(/찾을 수 없습니다/)).toBeNull();
+  });
+
   it("shows the SSH fingerprint, or nothing before the first launch", async () => {
     setup();
     expect(await screen.findByText("SHA256:abcDEF123")).toBeInTheDocument();

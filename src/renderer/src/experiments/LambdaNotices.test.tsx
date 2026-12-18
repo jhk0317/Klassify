@@ -77,4 +77,21 @@ describe("LambdaNotices", () => {
     expect(t.textContent).not.toContain("시간당");
     expect(t.textContent).not.toContain("$");
   });
+
+  it("an orphan already ended outside the app is cleared when its terminate says instance_not_found", async () => {
+    const orphan = notice({ id: "orphan-i-3", kind: "orphan", serving_id: null, instance_id: "i-3" });
+    const s = { notices: [orphan], servings: [] } as unknown as LambdaStatus;
+    const api = vi.fn(async (m: string, path: string) => {
+      if (path === "/v1/lambda") return { status: 200, json: s };
+      if (path === "/v1/lambda/instances/i-3") return { status: 404, json: { error: "instance_not_found" } };
+      if (path.startsWith("/v1/lambda/notices/")) return { status: 404, json: { error: "notice_not_found" } };
+      return { status: 200, json: {} };
+    });
+    mockKlass({ api });
+    render(<LambdaStatusProvider><LambdaNotices /></LambdaStatusProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "종료" }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("DELETE", "/v1/lambda/notices/orphan-i-3", undefined));
+    await waitFor(() => expect(screen.queryByText(/앱 기록에 없는/)).toBeNull());
+    expect(screen.queryByText(/찾을 수 없습니다/)).toBeNull();
+  });
 });
