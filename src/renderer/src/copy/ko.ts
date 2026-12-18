@@ -701,6 +701,7 @@ const ko = {
       not_found: "저장소를 찾을 수 없습니다.",
       unreachable: "연결하지 못했습니다. 네트워크를 확인하세요.",
       key_rejected: "Lambda가 이 키를 받아들이지 않았습니다. 설정에서 키를 확인하세요.",
+      blocked: "Lambda Cloud가 이 요청을 막았습니다. 잠시 뒤 다시 해 보세요.",
       no_capacity: "이 지역에 지금 남은 GPU가 없습니다. 다른 지역이나 종류를 고르세요.",
       quota: "Lambda 계정의 한도에 걸렸습니다.",
       rate_limited: "Lambda 요청이 너무 잦아 잠시 막혔습니다. 조금 뒤에 다시 하세요.",

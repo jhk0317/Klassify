@@ -131,6 +131,9 @@ def _handle(state, method, path, body):
     return err(404, "global/object-does-not-exist", "No such route")
 
 
+_CLOUDFLARE_PAGE = "<!DOCTYPE html><html><head><title>Access denied</title></head><body>Error 1010: access denied</body></html>"
+
+
 def make_handler(state_path):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -147,6 +150,7 @@ def make_handler(state_path):
             if path.startswith("/api/v1"):
                 path = path[len("/api/v1"):]
             auth = self.headers.get("Authorization", "")
+            agent = self.headers.get("User-Agent", "")
             lock = _locked(state_path)
             try:
                 delay = float((_read(state_path).get("delays") or {}).get(path) or 0)
@@ -158,15 +162,18 @@ def make_handler(state_path):
             def run(state):
                 if state.get("calls_file"):
                     with open(state["calls_file"], "a", encoding="utf-8") as f:
-                        f.write(json.dumps({"method": method, "path": path, "auth": auth, "body": body}) + "\n")
+                        f.write(json.dumps({"method": method, "path": path, "auth": auth, "agent": agent, "body": body}) + "\n")
+                if not agent or agent.startswith("Python-urllib"):  # Cloudflare in front of the real API
+                    return 403, _CLOUDFLARE_PAGE
                 if auth != "Bearer " + state["key"]:
                     return 401, {"error": {"code": "global/invalid-api-key", "message": "Invalid API key"}}
                 return _handle(state, method, path, body or {})
 
             status, payload = edit(state_path, run)
-            out = json.dumps(payload).encode("utf-8")
+            html = isinstance(payload, str)
+            out = payload.encode("utf-8") if html else json.dumps(payload).encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/html; charset=UTF-8" if html else "application/json")
             self.send_header("Content-Length", str(len(out)))
             self.end_headers()
             self.wfile.write(out)

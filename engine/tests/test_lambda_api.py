@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from klass_app import lambda_api
 from klass_app.lambda_api import LambdaClient, LambdaError
@@ -92,6 +93,27 @@ class LambdaApiTest(unittest.TestCase):
         self.assertIsNone(self.client.instance("nope"))
         self.client.terminate([iid])
         self.assertEqual(self.client.instances(), [])
+
+    def test_sends_a_user_agent_of_its_own(self):
+        self.client.instance_types()
+        agent = self._calls()[-1]["agent"]
+        self.assertTrue(agent)
+        self.assertFalse(agent.startswith("Python-urllib"))
+        self.assertEqual(agent, lambda_api.USER_AGENT)
+
+    def test_a_cloudflare_403_is_blocked_not_a_bad_key(self):
+        with mock.patch.object(lambda_api, "USER_AGENT", "Python-urllib/3.9"):
+            with self.assertRaises(LambdaError) as cm:
+                self.client.instance_types()
+        self.assertEqual((cm.exception.code, cm.exception.status), ("blocked", 403))
+
+    def test_a_401_and_an_api_403_are_a_rejected_key(self):
+        with self.assertRaises(LambdaError) as cm:
+            self._client(key="fake-lambda-key-9999").instance_types()
+        self.assertEqual((cm.exception.code, cm.exception.status), ("key_rejected", 401))
+        self.assertEqual(lambda_api._code_for(403, "global/invalid-api-key"), "key_rejected")
+        self.assertEqual(lambda_api._code_for(403, ""), "blocked")
+        self.assertEqual(lambda_api._code_for(401, ""), "key_rejected")
 
     def test_errors_map_to_codes(self):
         with self.assertRaises(LambdaError) as cm:

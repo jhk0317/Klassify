@@ -18,6 +18,8 @@ import urllib.error
 import urllib.request
 from typing import Optional
 
+# Cloudflare in front of the API answers urllib's default User-Agent with a 403, so every request names the app.
+USER_AGENT = "Klassify (desktop)"
 DEFAULT_BASE = "https://cloud.lambda.com/api/v1"
 MIN_GAP = 1.0
 LAUNCH_GAP = 12.0
@@ -31,7 +33,7 @@ def base_url() -> str:
 
 
 class LambdaError(Exception):
-    """code: key_rejected | no_capacity | quota | rate_limited | unreachable | not_found | lambda_error."""
+    """code: key_rejected | blocked | no_capacity | quota | rate_limited | unreachable | not_found | lambda_error."""
 
     def __init__(self, code: str, message: str = "", status: Optional[int] = None):
         super().__init__(message or code)
@@ -65,8 +67,10 @@ def _ssl_context():
 
 
 def _code_for(status: Optional[int], api_code: str) -> str:
-    if api_code == "global/invalid-api-key" or status in (401, 403):
+    if api_code == "global/invalid-api-key" or status == 401:
         return "key_rejected"
+    if status == 403:  # the API's own auth error carries a code; a bare 403 is the CDN in front of it
+        return "key_rejected" if api_code.startswith("global/") else "blocked"
     if api_code == "instance-operations/launch/insufficient-capacity":
         return "no_capacity"
     if api_code == "global/quota-exceeded":
@@ -123,6 +127,7 @@ class LambdaClient:
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(self._base + path, data=data, method=method)
         req.add_header("Authorization", "Bearer " + self._key)
+        req.add_header("User-Agent", USER_AGENT)
         req.add_header("Accept", "application/json")
         if data is not None:
             req.add_header("Content-Type", "application/json")
@@ -158,6 +163,8 @@ class LambdaClient:
                 continue
             if status >= 400:
                 message = err.get("message", "") if isinstance(err, dict) else ""
+                if status == 403 and not api_code:
+                    message = "Lambda Cloud가 요청을 막았습니다."
                 raise LambdaError(_code_for(status, api_code), str(message)[:300], status)
             return payload.get("data") if isinstance(payload, dict) else None
 
