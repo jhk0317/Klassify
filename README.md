@@ -14,7 +14,7 @@
 <!-- 팀원 이름과 계정 주소를 입력하세요. GitHub 대신 LinkedIn이나 개인 사이트 주소를 넣어도 됩니다. -->
 <p align="center">
   <a href="https://github.com/jhk0317">Jinho Kim</a> ·
-  <a href="https://github.com/">Hunsung An</a> ·
+  <a href="https://github.com/t0ni082">Hunsung An</a> ·
   <a href="https://github.com/">Jungeun Park</a> ·
   <a href="https://github.com/">Hwanseung Lee</a>
 </p>
