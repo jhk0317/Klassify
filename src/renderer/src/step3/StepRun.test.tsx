@@ -581,8 +581,9 @@ describe("StepRun", () => {
     });
 
     it("lambda_prep_failed with only an ending entry and no reason still offers 다시 띄우기", async () => {
-      const h = await mount(lam("lambda_prep_failed", [prepOf({ state: "terminating", step: 7, reason: null })]));
-      expect(screen.getByText("알 수 없는 오류입니다.")).toHaveClass("sig");
+      const h = await mount(lam("lambda_prep_failed", [prepOf({ state: "terminating", step: 7, reason: null })],
+        { note: "The GPU server could not be prepared: ending" }));
+      expect(screen.getByText(/이전 GPU 서버가 아직 꺼지지 않아 새로 띄우지 못했습니다\. 잠시 뒤 다시 띄우기를 누르세요\./)).toHaveClass("sig");
       expect(screen.queryByText(/GPU 준비 중/)).toBeNull();
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "다시 띄우기" })); await vi.advanceTimersByTimeAsync(0); });
       expect(count(h, "POST", "/v1/batches/b1/resume")).toBe(1);

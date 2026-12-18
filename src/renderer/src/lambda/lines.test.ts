@@ -57,7 +57,7 @@ describe("lambda lines", () => {
     "tunnel_failed",
     // lambda_manager.py _StepFail codes
     "download_failed", "driver_too_old", "error", "gone", "hf_token_missing", "host_key_mismatch", "interrupted", "lambda_key_missing",
-    "probe_failed", "pull_failed", "server_changed", "ssh_failed", "stalled", "token_left", "vllm_failed", "vllm_key_missing", "watchdog_failed",
+    "probe_failed", "pull_failed", "server_changed", "ssh_failed", "stalled", "ending", "token_left", "vllm_failed", "vllm_key_missing", "watchdog_failed",
     // lambda_manager.py end reasons and notice kinds
     "user", "stopped", "quit", "sleep", "idle", "kept_while_closed", "orphan", "terminated_pending", "watchdog_ended", "replaced",
     // routes_lambda.py and the manager's ValueError refusals
