@@ -29,10 +29,12 @@ jobs:
       # Tests never reach a real Docker daemon, and the runner has one: point the engine at a socket that does not exist.
       DOCKER_HOST: unix:///nonexistent/k.sock
     steps:
-      # Full history and all refs: check_public.py scans every commit.
+      # Full history and all refs: check_public.py scans every commit. On a pull request, the PR's own head commit,
+      # not GitHub's test merge commit, which GitHub authors with the account's email and which never reaches main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -53,10 +55,12 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 45
     steps:
-      # Full history and all refs: check_public.py scans every commit.
+      # Full history and all refs: check_public.py scans every commit. On a pull request, the PR's own head commit,
+      # not GitHub's test merge commit, which GitHub authors with the account's email and which never reaches main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
