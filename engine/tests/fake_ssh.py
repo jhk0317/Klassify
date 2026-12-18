@@ -46,7 +46,7 @@ DEFAULT_STEPS = {
     "progress": {"out": "bytes=0\n"},
     "vllm_start": {"out": "container=klassify-vllm\n"},
     "vllm_restart": {"out": "container=klassify-vllm\n"},
-    "vllm_info": {"out": "image_digest=sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56\nrunning=1\n"},
+    "vllm_info": {"out": "image_digest=sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1\nrunning=1\n"},
     "vllm_log": {"out": "INFO: Application startup complete.\n"},
     "upload": {"out": ""},
     "log_key_count": {"out": "0\n"},
@@ -54,7 +54,7 @@ DEFAULT_STEPS = {
 DEFAULTS = {
     "steps": {},
     "vllm": {"model": "Qwen/Qwen2.5-1.5B-Instruct", "behaves_as": "fake-good", "max_model_len": 32768,
-             "version": "0.35.0", "health": True, "delay": 0},
+             "version": "0.34.0", "health": True, "delay": 0},
     "connect_fail": False,
     "host_key_mismatch": False,
     "drop_tunnels": False,

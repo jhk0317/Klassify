@@ -9,13 +9,13 @@ export const ctxK = (n: number): string => `${Math.round(n / 1024)}k`;
 
 const dtypeShort = (dtype: string | null): string => (dtype === "bfloat16" ? "bf16" : dtype ?? "");
 
-/** "vLLM 0.35.0 hermes bf16 32k"; with no parser the words for none. */
+/** "vLLM 0.34.0 hermes bf16 32k"; with no parser the words for none. */
 export function serverLine(cfg: ServerConfig): string {
   return ["vLLM", cfg.vllm_version, cfg.tool_call_parser ?? ko.lambda.noParser, dtypeShort(cfg.dtype), ctxK(cfg.max_model_len)]
     .filter(Boolean).join(" ");
 }
 
-/** "Lambda vLLM 0.35.0 hermes bf16 A6000 rev 989aa79"; several GPUs are joined by ", ". */
+/** "Lambda vLLM 0.34.0 hermes bf16 A6000 rev 989aa79"; several GPUs are joined by ", ". */
 export function pathLine(s: ServerConfig & { gpu: string | string[]; revision: string }): string {
   const gpus = Array.isArray(s.gpu) ? s.gpu.join(", ") : s.gpu;
   return ["Lambda vLLM", s.vllm_version, s.tool_call_parser ?? ko.lambda.noParser, dtypeShort(s.dtype), gpus, `rev ${s.revision.slice(0, 7)}`]

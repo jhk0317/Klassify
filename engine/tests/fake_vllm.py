@@ -18,7 +18,7 @@ except ImportError:
     from tests import fake_openai_server
 
 DEFAULT_VLLM = {"model": "Qwen/Qwen2.5-1.5B-Instruct", "behaves_as": "fake-good", "max_model_len": 32768,
-                "version": "0.35.0", "health": True, "delay": 0}
+                "version": "0.34.0", "health": True, "delay": 0}
 
 
 def _state(path):

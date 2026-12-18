@@ -116,7 +116,7 @@ class AppStoreTest(unittest.TestCase):
 
 
 LAMBDA_CONFIG = {
-    "repo": "Qwen/Qwen2.5-1.5B-Instruct", "revision": "a" * 40, "vllm_version": "0.35.0",
+    "repo": "Qwen/Qwen2.5-1.5B-Instruct", "revision": "a" * 40, "vllm_version": "0.34.0",
     "image_digest": "sha256:" + "6" * 64, "dtype": "bfloat16", "max_model_len": 8192, "max_model_len_reduced": 0,
     "gpu_memory_utilization": 0.9, "tool_call_parser": "hermes", "parser_auto": True, "reasoning_parser": None,
     "generation_config": {"temperature": 0.7}, "quantization": None, "weights_bytes": 3_000_000_000,

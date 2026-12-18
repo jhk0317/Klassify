@@ -366,12 +366,12 @@ describe("StepReport", () => {
   });
 
   it("StepReport path line", async () => {
-    const serving = { vllm_version: "0.35.0", tool_call_parser: "hermes", parser_auto: true, dtype: "bfloat16", revision: "989aa79c1d2e",
+    const serving = { vllm_version: "0.34.0", tool_call_parser: "hermes", parser_auto: true, dtype: "bfloat16", revision: "989aa79c1d2e",
       max_model_len: 32768, max_model_len_reduced: false, gpus: ["A6000"] };
     const reduced = { ...serving, parser_auto: false, max_model_len: 16384, max_model_len_reduced: true, gpus: ["A6000", "H100"] };
     setup(card([{ ...sft, serving } as ScorecardModel, { ...orig, serving: reduced } as ScorecardModel, model("API", [3, 10], [8, 10], { rank: ranks(3, 3) })]));
-    expect(await screen.findByText("Lambda vLLM 0.35.0 hermes bf16 A6000 rev 989aa79")).toBeInTheDocument();
-    expect(screen.getByText(/Lambda vLLM 0\.35\.0 hermes bf16 A6000, H100 rev 989aa79/)).toHaveTextContent("컨텍스트 16k로 줄임, parser 직접 고름");
+    expect(await screen.findByText("Lambda vLLM 0.34.0 hermes bf16 A6000 rev 989aa79")).toBeInTheDocument();
+    expect(screen.getByText(/Lambda vLLM 0\.34\.0 hermes bf16 A6000, H100 rev 989aa79/)).toHaveTextContent("컨텍스트 16k로 줄임, parser 직접 고름");
     expect(screen.getAllByText(/^Lambda vLLM/)).toHaveLength(2);
   });
 });

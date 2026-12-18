@@ -117,7 +117,7 @@ class LaunchTest(ManagerTestBase):
         self.assertIsNotNone(sv["first_healthy"])
         self.assertIsNotNone(sv["last_heartbeat_at"])
         self.assertEqual(sv["lambda_status"], "active")
-        self.assertEqual(sv["steps"][5]["detail"], {"model": REPO, "max_model_len": 32768, "version": "0.35.0",
+        self.assertEqual(sv["steps"][5]["detail"], {"model": REPO, "max_model_len": 32768, "version": "0.34.0",
                                                     "image_digest": DIGEST})
         self.assertEqual(sv["steps"][2]["detail"], {"driver": "580.65.06", "gpus": 1, "gpu_name": "NVIDIA RTX A6000",
                                                     "gpu_mem_mib": 49140, "compat": False})
@@ -677,11 +677,19 @@ class CostTest(unittest.TestCase):
 
     def test_constants(self):
         self.assertEqual(STEP_NAMES, ("launch", "boot", "ssh", "prepare", "download", "vllm", "check"))
-        self.assertEqual((lambda_manager.VLLM_VERSION, lambda_manager.IMAGE_FAMILY), ("0.35.0", "lambda-stack-24-04"))
+        self.assertEqual((lambda_manager.VLLM_VERSION, lambda_manager.IMAGE_FAMILY), ("0.34.0", "lambda-stack-24-04"))
         self.assertEqual(IMAGE, "vllm/vllm-openai@" + DIGEST)
         self.assertEqual((lambda_manager.BOOT_POLL, lambda_manager.BOOT_LIMIT, lambda_manager.SSH_WAIT,
                           lambda_manager.HEALTH_LIMIT, lambda_manager.DRIVER_COMPAT, lambda_manager.DRIVER_MIN),
                          (10.0, 900.0, 180.0, 1200.0, 580, 535))
+
+    def test_the_image_is_built_on_a_cuda_that_lambdas_driver_runs(self):  # L1, R-P4-22
+        """v0.35.0 is built on CUDA 13.2, which needs R595; Lambda's image ships R580. v0.34.0 is built on CUDA 13.0.2,
+        which R580 runs natively: compat below R580, nothing below R535. A bump must change IMAGE_CUDA with them."""
+        self.assertEqual(IMAGE, "vllm/vllm-openai@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1")
+        self.assertEqual(lambda_manager.VLLM_VERSION, "0.34.0")
+        self.assertEqual(lambda_manager.IMAGE_CUDA, (13, 0))
+        self.assertEqual((lambda_manager.DRIVER_COMPAT, lambda_manager.DRIVER_MIN), (580, 535))
 
 
 if __name__ == "__main__":

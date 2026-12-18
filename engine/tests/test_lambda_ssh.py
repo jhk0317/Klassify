@@ -24,7 +24,7 @@ from tests import fake_ssh
 HF_TOKEN = "fake-hf-token-" + "0001"
 VLLM_KEY = "fake-vllm-key-" + "0001"
 LAMBDA_KEY = "fake-lambda-key-" + "0001"
-DIGEST = "sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56"
+DIGEST = "sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
 IMAGE = "vllm/vllm-openai@" + DIGEST
 REPO = "Qwen/Qwen2.5-1.5B-Instruct"
 SHA = "989aa79" + "0" * 33
@@ -332,7 +332,7 @@ class TunnelTest(SshTestBase):
         models = _get("http://127.0.0.1:%d/v1/models" % port, {"Authorization": "Bearer " + VLLM_KEY})
         self.assertEqual(models["data"][0]["max_model_len"], 32768)
         self.assertEqual(models["data"][0]["id"], REPO)
-        self.assertEqual(_get("http://127.0.0.1:%d/version" % port), {"version": "0.35.0"})
+        self.assertEqual(_get("http://127.0.0.1:%d/version" % port), {"version": "0.34.0"})
         argv = self.ssh_records()[0]["argv"]
         self.assertIn("ExitOnForwardFailure=yes", argv)
         self.assertIn("127.0.0.1:%d:127.0.0.1:8000" % port, argv)

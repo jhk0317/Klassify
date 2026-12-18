@@ -298,7 +298,7 @@ describe("StepModels", () => {
   describe("Lambda models", () => {
     const lam = (over: Record<string, unknown> = {}) => ({
       ...EP, id: "ep_l", label: "tiny-chat", model: "acme/tiny-chat", accepted_with_failure: false, probe: null, ran: false,
-      lambda: { repo: "acme/tiny-chat", revision: "989aa79c", vllm_version: "0.35.0", tool_call_parser: "hermes", parser_auto: true,
+      lambda: { repo: "acme/tiny-chat", revision: "989aa79c", vllm_version: "0.34.0", tool_call_parser: "hermes", parser_auto: true,
         reasoning_parser: null, dtype: "bfloat16", max_model_len: 32768, max_model_len_reduced: false, quantization: null,
         state: "ready", gpu: "A6000", price_cents_per_hour: 80, idle_ends_at: null, prep_seconds: 675, median_seconds: 2, ...over },
     });

@@ -59,7 +59,7 @@ test("Lambda: check, launch, probe, add, run, keep over a quit, reopen, terminat
 
     // 5. 2 세트: the server line, then a partial run of one harm, each model call held 0.3 s
     await page.getByRole("link", { name: "2 세트" }).click();
-    await expect(page.getByText("vLLM 0.35.0 hermes bf16 32k")).toBeVisible();
+    await expect(page.getByText("vLLM 0.34.0 hermes bf16 32k")).toBeVisible();
     editFakeState(sshState, (st) => { st.vllm = { ...(st.vllm ?? {}), delay: 0.3 }; });
     await page.getByRole("button", { name: "일부만 돌리기" }).click();
     for (const code of ["EX", "DM", "SM", "UE"]) {

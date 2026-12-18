@@ -66,7 +66,7 @@ class ScorecardTest(ScorecardBase):
 
     def test_lambda_model_carries_its_server_and_gpus(self):
         exp, eps = self.experiment("m")
-        config = {"repo": "owner/model", "revision": "a" * 40, "vllm_version": "0.35.0", "image_digest": "sha256:" + "b" * 64,
+        config = {"repo": "owner/model", "revision": "a" * 40, "vllm_version": "0.34.0", "image_digest": "sha256:" + "b" * 64,
                   "dtype": "bfloat16", "max_model_len": 30000, "max_model_len_reduced": True, "gpu_memory_utilization": 0.9,
                   "tool_call_parser": "hermes", "parser_auto": True, "reasoning_parser": None,
                   "generation_config": {"mode": "auto", "defaults": {}}, "quantization": None, "weights_bytes": 3,
@@ -84,7 +84,7 @@ class ScorecardTest(ScorecardBase):
         by_id = {m["endpoint_id"]: m for m in got["models"]}
         self.assertNotIn("serving", by_id[eps[0]])
         self.assertEqual(by_id[lam["id"]]["serving"],
-                         {"vllm_version": "0.35.0", "tool_call_parser": "hermes", "parser_auto": True, "dtype": "bfloat16",
+                         {"vllm_version": "0.34.0", "tool_call_parser": "hermes", "parser_auto": True, "dtype": "bfloat16",
                           "revision": "a" * 40, "max_model_len": 30000, "max_model_len_reduced": True,
                           "gpus": ["A6000", "A10"]})
 

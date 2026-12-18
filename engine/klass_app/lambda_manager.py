@@ -70,8 +70,8 @@ from .lambda_api import LambdaClient, LambdaError
 from .lambda_ssh import Remote, SshError
 from .probe import quick_regressions, run_probe
 
-VLLM_VERSION = "0.35.0"
-IMAGE = "vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56"
+VLLM_VERSION = "0.34.0"
+IMAGE = "vllm/vllm-openai@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"  # multi-arch index
 IMAGE_FAMILY = "lambda-stack-24-04"
 STEP_NAMES = ("launch", "boot", "ssh", "prepare", "download", "vllm", "check")
 STEP_STATUS = ("launching", "booting", "connecting", "preparing", "downloading", "starting", "checking")
@@ -79,6 +79,11 @@ BOOT_POLL = 10.0
 BOOT_LIMIT = 900.0
 SSH_WAIT = 180.0
 HEALTH_LIMIT = 1200.0
+# The CUDA IMAGE is built on (v0.34.0: CUDA 13.0.2, NVIDIA_REQUIRE_CUDA cuda>=13.0). CUDA 13.0 runs natively on driver
+# R580 and later; below R580 the container needs CUDA forward compatibility (compat); below R535 it cannot run, so step
+# 4 refuses it. A bump of IMAGE to another CUDA must change these three together (R-P4-22: v0.35.0 is built on CUDA
+# 13.2.1, which needs R595, while Lambda's lambda-stack-24-04 ships R580; forward compatibility is not to be relied on).
+IMAGE_CUDA = (13, 0)
 DRIVER_COMPAT = 580
 DRIVER_MIN = 535
 PROGRESS_EVERY = 10.0

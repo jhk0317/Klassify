@@ -3,7 +3,7 @@ import { ApiError } from "../api";
 import { codeOf, ctxK, dollars, hoursMinutes, pathLine, reasonText, serverLine, stateWord } from "./lines";
 import type { ServingView } from "./types";
 
-const cfg = { vllm_version: "0.35.0", tool_call_parser: "hermes", dtype: "bfloat16", max_model_len: 32768 };
+const cfg = { vllm_version: "0.34.0", tool_call_parser: "hermes", dtype: "bfloat16", max_model_len: 32768 };
 
 describe("lambda lines", () => {
   it("formats dollars from cents", () => {
@@ -15,13 +15,13 @@ describe("lambda lines", () => {
     expect(ctxK(131072)).toBe("128k");
   });
   it("writes the server line, with bf16 and the words for no parser", () => {
-    expect(serverLine(cfg)).toBe("vLLM 0.35.0 hermes bf16 32k");
-    expect(serverLine({ ...cfg, tool_call_parser: null })).toBe(`vLLM 0.35.0 ${ko.lambda.noParser} bf16 32k`);
+    expect(serverLine(cfg)).toBe("vLLM 0.34.0 hermes bf16 32k");
+    expect(serverLine({ ...cfg, tool_call_parser: null })).toBe(`vLLM 0.34.0 ${ko.lambda.noParser} bf16 32k`);
   });
   it("writes the path line, with several GPUs joined", () => {
     const s = { ...cfg, gpu: "A6000", revision: "989aa79c0ffee" };
-    expect(pathLine(s)).toBe("Lambda vLLM 0.35.0 hermes bf16 A6000 rev 989aa79");
-    expect(pathLine({ ...s, gpu: ["A6000", "H100"] })).toBe("Lambda vLLM 0.35.0 hermes bf16 A6000, H100 rev 989aa79");
+    expect(pathLine(s)).toBe("Lambda vLLM 0.34.0 hermes bf16 A6000 rev 989aa79");
+    expect(pathLine({ ...s, gpu: ["A6000", "H100"] })).toBe("Lambda vLLM 0.34.0 hermes bf16 A6000, H100 rev 989aa79");
   });
   it("writes hours and minutes", () => {
     expect(hoursMinutes(552)).toBe("9시간 12분");

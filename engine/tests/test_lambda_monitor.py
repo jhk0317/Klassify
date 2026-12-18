@@ -169,7 +169,7 @@ class MonitorTest(MonitorTestBase):
         ep = self.fakes.endpoint()
         digest = "sha256:" + "0" * 64
         changes = (("version", lambda: self.fakes.set_vllm(version="0.36.0"),
-                    lambda: self.fakes.set_vllm(version="0.35.0")),
+                    lambda: self.fakes.set_vllm(version="0.34.0")),
                    ("max_model_len", lambda: self.fakes.set_vllm(max_model_len=16384),
                     lambda: self.fakes.set_vllm(max_model_len=32768)),
                    ("image_digest", lambda: self.fakes.set_step("vllm_info", out="image_digest=%s\nrunning=1\n" % digest),

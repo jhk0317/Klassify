@@ -477,7 +477,7 @@ class PayloadTest(RoutesBase):
         self.until(view["id"], "ready")
         self.fakes.wait(lambda: self.ctx.app.probe(self.ctx.app.serving(view["id"])["probe_id"])["status"] != "running", 30)
         info = self.model(exp)["lambda"]
-        self.assertEqual((info["repo"], info["revision"], info["vllm_version"]), (REPO, ep["lambda"]["revision"], "0.35.0"))
+        self.assertEqual((info["repo"], info["revision"], info["vllm_version"]), (REPO, ep["lambda"]["revision"], "0.34.0"))
         self.assertEqual((info["tool_call_parser"], info["parser_auto"], info["reasoning_parser"]),
                          ("hermes", True, None))
         self.assertEqual((info["dtype"], info["max_model_len"], info["max_model_len_reduced"], info["quantization"]),
