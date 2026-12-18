@@ -378,8 +378,9 @@ class RestartTest(Base):
         self.assertEqual(self.runs(run_id, self.ep), [])
         self.assertEqual(len(self.runs(run_id, api)), 1)
 
-    def test_a_job_left_running_on_a_live_serving_is_queued_again(self):
-        """A serving still live in the rows is carried (the manager reattaches it): the job is queued again."""
+    def test_a_job_left_running_on_a_live_serving_waits_for_the_reattach(self):
+        """A serving still live in the rows is carried (the manager reattaches it): the job waits for it (paused, lambda)
+        and asks for nothing itself (I4); the reattach's on_ready queues it."""
         row = self.ctx.app.add_serving(self.ep, purpose="batch", instance_type="gpu_1x_a6000",
                                        description="RTX A6000 (48 GB)", gpu="A6000", gpus=1, region="us-west-1",
                                        price_cents_per_hour=109, status="ready", step=7)
@@ -390,8 +391,156 @@ class RestartTest(Base):
         self.ctx.app.update_agentdojo_job(run_id, self.ep, "slack", status="running")
         self.ctx.agentdojo.max_procs = 0  # nothing starts: what start() left is seen
         self.ctx.agentdojo.start()
-        self.assertEqual(self.state(run_id, self.ep), ("queued", None))
+        self.assertEqual(self.state(run_id, self.ep), ("paused", "lambda"))
+        time.sleep(0.3)
+        self.assertEqual(self.demands, [])
 
+
+class CarriedStartTest(Base):
+    """I4: at start, a Lambda job left running, or waiting with note lambda, never asks for a GPU itself. With a live
+    serving it waits (paused, lambda) for the reattach, whose on_ready queues it, whose on_lost "gone" gives it
+    lambda_gone and whose on_failed gives it lambda_failed; a serving that is failed already gives lambda_failed, and
+    with none live (or one being ended) it is lambda_gone."""
+
+    def reopen(self, meanwhile=None):
+        """The app quits with the serving on and opens again: the manager stops (nothing is terminated), meanwhile()
+        changes what the rows and Lambda say, and a new manager on the same rows carries the serving. Neither it nor the
+        AgentDojo scheduler is started."""
+        self.mgr.stop()
+        if meanwhile is not None:
+            meanwhile()
+        self.ctx.lambda_mgr = lambda_manager.LambdaManager(self.ctx, interval=0.05, boot_poll=0.05)
+        self.mgr = self.ctx.lambda_mgr
+        self.watch_the_manager()
+
+    def left(self, status="running", note=None):
+        """A job of a new experiment on the endpoint, as the last engine left it."""
+        run_id = self.start(self.experiment(self.ep))
+        self.ctx.app.update_agentdojo_job(run_id, self.ep, "slack", status=status, note=note)
+        return run_id
+
+    def hold_the_gone_part(self):
+        """The batch part of an on_lost "gone" the monitor fires waits until the returned release is set: the row says
+        ended and the manager has forgotten the serving, while the AgentDojo jobs have not heard."""
+        entered, release = threading.Event(), threading.Event()
+        real = runner._using
+
+        def using(ctx, endpoint_id, where):
+            if threading.current_thread().name == "lambda-monitor" and "queued" in where:
+                entered.set()
+                release.wait(30)
+            return real(ctx, endpoint_id, where)
+
+        self.patch(runner, "_using", using)
+        self.addCleanup(release.set)
+        return entered, release
+
+    def test_jobs_on_a_carried_serving_wait_for_the_reattach_and_go_on(self):
+        serving = self.ready_serving()
+        self.reopen()
+        running, waiting = self.left("running"), self.left("paused", "lambda")
+        self.workers()
+        self.until(running, self.ep, "done", timeout=60)
+        self.until(waiting, self.ep, "done", timeout=60)
+        self.assertEqual(self.demands, [])  # the reattach carried them on; nothing asked for a GPU
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual([r["id"] for r in self.live()], [serving["id"]])
+        url = self.mgr.current(self.ep)[1]
+        self.assertEqual([self.job_file(r, self.ep)["llm"]["base_url"] for r in (running, waiting)], [url, url])
+
+    def test_a_carried_serving_found_gone_never_launches_a_gpu(self):
+        """The first pass finds the instance gone and dates its end back to the watchdog's limit, before start() touched
+        the job: a job queued by start() would pass _ended_under in the window before it hears, and launch a GPU."""
+        serving = self.ready_serving()
+        long_ago = lambda_manager._iso(time.time() - 13 * 3600)
+
+        def watchdog_ended_it():
+            self.ctx.app.update_serving(serving["id"], last_heartbeat_at=long_ago, heartbeat_running=True,
+                                        last_seen_at=long_ago)
+            self.fakes.edit_lambda(lambda s: s["instances"].pop(serving["instance_id"]))
+        self.reopen(watchdog_ended_it)
+        run_id = self.left("running")
+        sched = self.ctx.agentdojo
+        sched.max_procs = 0  # no free slot until the window below
+        entered, release = self.hold_the_gone_part()
+        self.workers()
+        self.assertTrue(entered.wait(30), "on_lost did not come")
+        row = self.ctx.app.serving(serving["id"])
+        self.assertEqual((row["status"], row["end_reason"]), ("ended", "gone"))
+        self.assertLess(lambda_manager._epoch(row["ended_at"]),
+                        lambda_manager._epoch(self.job(run_id, self.ep)["updated_at"]))  # dated back
+        sched.max_procs = 4  # a slot frees up in the window
+        sched.wake()
+        time.sleep(0.5)
+        release.set()
+        self.until(run_id, self.ep, "paused", "lambda_gone")
+        time.sleep(0.5)  # several scheduler ticks and monitor passes
+        self.assertEqual(self.state(run_id, self.ep), ("paused", "lambda_gone"))
+        self.assertEqual(self.demands, [])
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(self.live(), [])
+        self.assertEqual(self.runs(), [])
+
+    def test_a_job_waiting_for_a_serving_that_ended_while_closed_is_gone(self):
+        run_id = self.left("paused", "lambda")
+        self.ctx.agentdojo.max_procs = 0
+        self.ctx.agentdojo.start()
+        self.assertEqual(self.state(run_id, self.ep), ("paused", "lambda_gone"))
+        self.assertIsNone(self.job(run_id, self.ep)["detail"])
+
+    def carried_row(self, **fields):
+        row = dict(purpose="batch", instance_type="gpu_1x_a6000", description="RTX A6000 (48 GB)", gpu="A6000", gpus=1,
+                   region="us-west-1", price_cents_per_hour=109, step=6, instance_id="fake-instance-9999")
+        row.update(fields)
+        row = self.ctx.app.add_serving(self.ep, **row)
+        self.addCleanup(self.ctx.app.update_serving, row["id"], status="ended", end_reason="idle",
+                        ended_at="2026-12-17T10:00:00.000000Z", terminate_pending=False)
+        return row
+
+    def test_a_job_on_a_serving_that_failed_is_told_so_at_start(self):  # nothing fires on_failed for it again
+        self.carried_row(status="failed", reason="vllm_failed")
+        run_id = self.left("running")
+        self.ctx.agentdojo.max_procs = 0
+        self.ctx.agentdojo.start()
+        job = self.job(run_id, self.ep)
+        self.assertEqual((job["status"], job["note"], job["detail"]), ("paused", "lambda_failed", "vllm_failed"))
+
+    def test_a_job_on_a_serving_being_ended_is_gone_at_start(self):
+        self.carried_row(status="terminating", terminate_pending=True, end_reason="quit", step=7)
+        run_id = self.left("running")
+        self.ctx.agentdojo.max_procs = 0
+        self.ctx.agentdojo.start()
+        self.assertEqual(self.state(run_id, self.ep), ("paused", "lambda_gone"))
+
+    def test_an_api_models_job_left_running_is_queued_again(self):
+        api = self.api_endpoint("api-model")
+        run_id = self.start(self.experiment(api))
+        self.ctx.app.update_agentdojo_job(run_id, api, "slack", status="running")
+        self.ctx.agentdojo.max_procs = 0
+        self.ctx.agentdojo.start()
+        self.assertEqual(self.state(run_id, api), ("queued", None))
+
+
+class ShutdownTest(Base):
+    def test_a_spawn_during_shutdown_waits_for_the_next_start(self):  # I5
+        """Context.close() stops the manager first: a job the scheduler takes up meanwhile is refused with stopping,
+        which is no failure of its GPU server. It stays paused with note lambda, which the next start() carries."""
+        self.workers()
+        self.ready_serving()
+        sched = self.ctx.agentdojo
+        sched.max_procs = 0
+        run_id = self.start(self.experiment(self.ep))
+        time.sleep(0.3)
+        self.assertEqual(self.state(run_id, self.ep), ("queued", None))
+        self.mgr.stop()
+        sched.max_procs = 4
+        sched.wake()
+        self.until(run_id, self.ep, "paused", "lambda")
+        self.assertEqual([d[0] for d in self.demands], [self.ep])
+        time.sleep(0.5)
+        job = self.job(run_id, self.ep)
+        self.assertEqual((job["status"], job["note"], job["detail"]), ("paused", "lambda", None))
+        self.assertEqual(self.runs(), [])
 
 class ProxyTest(Base):
     def test_a_lambda_jobs_child_reaches_the_tunnel_directly(self):

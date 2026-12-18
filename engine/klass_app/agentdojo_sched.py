@@ -43,7 +43,8 @@ import traceback
 from typing import Dict, List, Optional, Tuple
 
 from .agentdojo_env import ATTACK, BENCHMARK, EnvUnavailable, child_env
-from .agentdojo_runs import NOTE_LAMBDA, NOTE_LAMBDA_GONE, endpoint_failed, finish_job, pairs_for, resume_endpoint
+from .agentdojo_runs import (NOTE_LAMBDA, NOTE_LAMBDA_FAILED, NOTE_LAMBDA_GONE, endpoint_failed, finish_job, pairs_for,
+                             resume_endpoint)
 from .endpoints import is_lambda
 
 KEY_ENV = "KLASS_AGENTDOJO_KEY"
@@ -143,26 +144,48 @@ class AgentDojoScheduler:
     # --- what the engine and agentdojo_runs call -----------------------------------------------------------------
     def start(self):
         """Queue again every job left running (the engine stopped while it ran: its pairs with no row run again),
-        wake on every install end, and start the thread. A second call does nothing. A job left running on a Lambda
-        endpoint with no live serving gets lambda_gone instead: it ran on one, so that one ended while the app was
-        closed (a terminate confirmed during close(), when on_lost is silent), and only the user's resume launches
-        another (F6)."""
+        wake on every install end, and start the thread. A second call does nothing. A Lambda job left running, or
+        waiting for its GPU server (lambda), never asks for one here (I4): it is called before the manager's monitor
+        starts, whose first pass may end the serving it carries with an end dated back, which a queued job's turn
+        would not see as an end under it (_ended_under). See _carried."""
         with self._lock:
             if self._started:
                 return
             self._started = True
         with self.ctx.app.lock:
             for job in self.ctx.app.agentdojo_jobs(status="running"):
-                if self._on_lambda(job) and not self.ctx.app.servings(job["endpoint_id"], live=True):
-                    self._set(job, status="paused", note=NOTE_LAMBDA_GONE, detail=None)
-                else:
+                if not self._on_lambda(job):
                     self._set(job, status="queued")
+            for job in self.ctx.app.agentdojo_jobs():
+                if self._on_lambda(job) and (job["status"] == "running"
+                                             or (job["status"], job["note"]) == ("paused", NOTE_LAMBDA)):
+                    self._carried(job)
         self.env.on_done(lambda state: self.wake())
         with self._lock:
             if self._stopping:
                 return
             self._thread = threading.Thread(target=self._main, name="agentdojo-scheduler", daemon=True)
             self._thread.start()
+
+    def _carried(self, job: dict):
+        """At start, under the store's lock, from the rows alone (pre-flight F5): a Lambda job left running or waiting
+        (lambda) waits for what the manager's first pass makes of the endpoint's live serving, paused with note lambda:
+        a ready one, or one cut off mid-launch and resumed, queues it (on_ready), one found gone gives it lambda_gone
+        (on_lost, which tells the jobs waiting) and one that cannot be prepared lambda_failed (on_failed). A serving
+        failed or stalled already fires nothing again: the job gets lambda_failed with its reason now, and the user's
+        resume asks for the server again. With no live serving, or only one being ended, the job's serving ended while
+        the app was closed (a terminate confirmed during close(), when on_lost is silent) and only the user's resume
+        launches another: lambda_gone (F6)."""
+        from .lambda_manager import _prior_status  # here: lambda_manager imports this module
+        live = self.ctx.app.servings(job["endpoint_id"], live=True)
+        row = live[-1] if live else None
+        status = None if row is None else _prior_status(row) if row["status"] == "unknown" else row["status"]
+        if row is None or row["terminate_pending"] or status == "terminating":
+            self._set(job, status="paused", note=NOTE_LAMBDA_GONE, detail=None)
+        elif status in ("failed", "stalled"):
+            self._set(job, status="paused", note=NOTE_LAMBDA_FAILED, detail=row["reason"] or status)
+        else:
+            self._set(job, status="paused", note=NOTE_LAMBDA, detail=None)
 
     def stop(self):
         """Terminate every child (SIGTERM, SIGKILL after stop_wait), wait for their readers and end the thread. Job
@@ -297,13 +320,17 @@ class AgentDojoScheduler:
         """A job of the endpoint was just paused with note lambda: ask the manager for a ready serving, with no lock
         held (pre-flight F5). A refusal (needs_gpu, failed) gives the endpoint's waiting jobs lambda_failed (F20). A
         serving that became ready between current() and the pause gave its on_ready before the pause, so "ready" queues
-        them again here; "preparing" leaves them to the coming on_ready, on_failed or on_lost."""
+        them again here; "preparing" leaves them to the coming on_ready, on_failed or on_lost. "stopping" (the engine is
+        closing) is no failure of the server: the jobs stay paused with note lambda, which the next start() carries
+        (I5)."""
         mgr = getattr(self.ctx, "lambda_mgr", None)
         try:
             state, reason = mgr.demand(endpoint_id) if mgr is not None else ("failed", "stopping")
         except Exception:  # noqa: BLE001  told as a failure: the job must not wait for nothing
             traceback.print_exc(file=sys.stderr)
             state, reason = "failed", "error"
+        if (state, reason) == ("failed", "stopping"):
+            return
         if state in ("needs_gpu", "failed"):
             endpoint_failed(self.ctx, endpoint_id, reason or state)
         elif state == "ready":

@@ -689,11 +689,15 @@ def _demand(ctx, batch_id, endpoint_ids):
     follows what the manager says it waits for (R-P4-11a), asked here with no lock held and written under the runner's
     lock: LAMBDA_PREP, which holds the queue, while an endpoint is launched or retried (each step has its limit);
     LAMBDA_PAUSED, which does not, when they are ready or wait only on a reconnect (no limit). When every Lambda
-    endpoint is ready already, their on_ready came before the hold: the batch goes on here."""
+    endpoint is ready already, their on_ready came before the hold: the batch goes on here. A "stopping" refusal (the
+    engine is closing, its manager stopped first) is no failure of the server: the hold stays as it is, which the next
+    start_workers carries on with the serving the manager reattaches (I5, design §8.2)."""
     why, launching = None, False
     mgr = ctx.lambda_mgr
     for endpoint_id in endpoint_ids:
         state, reason = mgr.demand(endpoint_id) if mgr is not None else ("failed", "stopping")
+        if (state, reason) == ("failed", "stopping"):
+            return
         if state in ("needs_gpu", "failed") and why is None:
             why = reason or state
         elif state == "preparing" and mgr.launching(endpoint_id):

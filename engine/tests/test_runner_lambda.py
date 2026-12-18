@@ -637,6 +637,28 @@ class RestartTest(LambdaBatchBase):
         self.assertEqual(len(self.launches()), 1)
         self.assertEqual([r["serving_id"] for r in self.records(bid, ctx)], [serving["id"]])
 
+    def test_a_hold_during_shutdown_is_carried_on_at_the_next_start(self):
+        """I5: Context.close() stops the manager first. A run that finds the endpoint not ready meanwhile holds the batch
+        and asks the manager, which refuses with stopping: that is no failure of the GPU server. The batch keeps its
+        LAMBDA_PAUSED hold (never LAMBDA_PREP_FAILED), and the next start carries it on with the serving it kept."""
+        self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
+        self.workers()
+        exp, bid = self.lambda_batch()
+        serving = self.running_on_the_server(bid)
+        self.ctx.lambda_mgr.stop()
+        self.assertEqual(self.ctx.lambda_mgr.demand(self.ep), ("failed", "stopping"))
+        runner._lambda_turn(self.ctx, self.ep)
+        self.until_note(bid, "lambda_paused")
+        time.sleep(0.5)  # the runs cut off by the closed tunnel come back to _lambda_turn too
+        self.assertEqual(self.ctx.store.batch(bid)["note"], runner.LAMBDA_PAUSED)
+        ctx = self.fakes.restart()
+        self.assertEqual([s["id"] for s in self.live(ctx)], [serving["id"]])
+        self.workers(ctx)
+        results = self.done(bid, ctx)
+        self.assertEqual(len(results), 5)
+        self.assert_clean(results)
+        self.assertEqual(len(self.launches()), 1)
+
     def test_a_running_batch_whose_serving_ended_while_closed_is_gone(self):
         """F6: a running batch whose serving ended while the app was closed waits for the user at the next start."""
         self.fakes.set_vllm(delay=0.3)  # set before the server is ready: an instant model would end the batch first
