@@ -22,6 +22,7 @@ from klass_app import agentdojo_env as ae
 from klass_app import lambda_manager, runner
 from klass_app.agentdojo_runs import pause, resume, start
 from klass_app.agentdojo_sched import AgentDojoScheduler
+from tests import agentdojo_platform
 from tests import fake_agentdojo_python as fake
 from tests.lambda_fakes import HF_TOKEN, LAMBDA_KEY, VLLM_KEY, LambdaFakes
 
@@ -690,6 +691,14 @@ class HaltTest(Base):
         self.assertEqual(s.running(), [(run_id, b, "slack")])
         self.assertEqual(self.state(run_id, a), ("paused", None))
         self.assertEqual(self.state(run_id, b), ("running", None))
+
+
+def setUpModule():
+    agentdojo_platform.start()
+
+
+def tearDownModule():
+    agentdojo_platform.stop()
 
 
 if __name__ == "__main__":
