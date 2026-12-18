@@ -229,7 +229,7 @@ class MonitorTest(MonitorTestBase):
         self.fakes.edit_lambda(lambda s: s["instances"][sv["instance_id"]].update(forced_status="preempted"))
         row = self.until(sv["id"], "ended", timeout=5)
         self.assertEqual(row["end_reason"], "gone")
-        self.assertIn(("lost", ep["id"], "gone"), self.events)
+        self.fakes.wait(lambda: ("lost", ep["id"], "gone") in self.events, timeout=5)  # fired just after the row is written
         self.assertIsNone(self.mgr.current(ep["id"]))
         self.assertFalse(self.mgr.view(row)["billable"])
 
@@ -527,7 +527,10 @@ class WorkingHeartbeatTest(MonitorTestBase):
             self.serving(sv["id"])))
         time.sleep(3 * self.mgr.interval)
         row = self.serving(sv["id"])
-        self.assertEqual((row["status"], row["end_reason"], row["idle_since"]), ("ready", None, _iso(t0 + 610)))
+        self.assertEqual((row["status"], row["end_reason"]), ("ready", None))
+        # a fresh idle start, not the old t0: a tick between ready and the advance stamps t0+590, one after it t0+610
+        self.assertIsNotNone(row["idle_since"])
+        self.assertTrue(_iso(t0 + 590) <= row["idle_since"] <= _iso(t0 + 610), (row["idle_since"], _iso(t0)))
         self.assertIn(sv["instance_id"], self.fakes.instances())
 
 
