@@ -117,6 +117,10 @@ describe("BillingPill", () => {
     const r2 = render(top());
     expect(await screen.findByText("상태 모름: Lambda 키가 거부됐습니다")).toBeInTheDocument();
     r2.unmount();
+    setup(status({ lambda: "blocked", billing: unknown }));
+    const rb = render(top());
+    expect(await screen.findByText("상태 모름: Lambda Cloud가 요청을 막았습니다")).toBeInTheDocument();
+    rb.unmount();
     setup(status({ lambda: "no_key", billing: unknown }));
     const r3 = render(top());
     expect(await screen.findByText("상태 모름: Lambda 키가 없습니다")).toBeInTheDocument();

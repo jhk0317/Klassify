@@ -783,7 +783,10 @@ const ko = {
       pausedKept: "일시정지한 실행이 있어 켜 둡니다",
       unknown: "상태 모름",
       unknownWhy: (why: string) => `상태 모름: ${why}`,
-      whys: { unreachable: "Lambda에 닿지 않습니다", key_rejected: "Lambda 키가 거부됐습니다", no_key: "Lambda 키가 없습니다" } as Record<string, string>,
+      whys: {
+        unreachable: "Lambda에 닿지 않습니다", key_rejected: "Lambda 키가 거부됐습니다", blocked: "Lambda Cloud가 요청을 막았습니다",
+        no_key: "Lambda 키가 없습니다",
+      } as Record<string, string>,
       keepFailed: "켜 두지 못했습니다.",
     },
     notices: {

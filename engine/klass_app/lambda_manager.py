@@ -101,6 +101,7 @@ IDLE_STATES = ("ready", "failed", "stalled", "lost")  # the idle rule ends these
 BEAT_STATES = ("ready", "failed")  # with the watchdog on, these get heartbeats (a failed one past step 4 has it too)
 TELL_ON_END = ("user", "stopped", "quit", "gone")  # end reasons that fire on_lost "gone" (F6): a batch relaunches only
 #                                                   when the user resumes it; idle and sleep ends had no batch to tell
+API_STATES = ("unreachable", "key_rejected", "blocked")  # Lambda answers that say nothing of the instances (status())
 _GONE_SEEN = GONE + ("not_found",)  # lambda_status values that mean the instance no longer bills
 _FACTS = ("model", "max_model_len", "version", "image_digest")  # what a reconnect checks against step 6's record
 # what the manager mirrors in memory from a serving's row
@@ -217,8 +218,8 @@ class _Cancelled(Exception):
 
 
 class _Tracked:
-    """The LambdaClient, telling the manager how each call went, for status()["lambda"]: answered, unreachable, or the
-    key refused. Only the calls the manager makes."""
+    """The LambdaClient, telling the manager how each call went, for status()["lambda"]: answered, unreachable, the key
+    refused, or the request blocked in front of the API. Only the calls the manager makes."""
 
     def __init__(self, client: LambdaClient, note: Callable[[Optional[str]], None]):
         self._client, self._note = client, note
@@ -306,7 +307,7 @@ class LambdaManager:
         self._halt = threading.Event()
         self._monitor_thread: Optional[threading.Thread] = None
         self._children = lambda_ssh.Children()  # every ssh the manager runs, for stop() to end
-        self._api: Tuple[Optional[str], str] = (None, "ok")  # (the key it was seen with, ok|unreachable|key_rejected)
+        self._api: Tuple[Optional[str], str] = (None, "ok")  # (the key it was seen with, ok or one of API_STATES)
         self._fingerprint: Tuple[Optional[str], Optional[str]] = (None, None)  # (public key text, its fingerprint)
         self._notices: List[dict] = []
         self._orphans_done = False
@@ -368,7 +369,8 @@ class LambdaManager:
             return self._client_obj
 
     def _note_api(self, key: str, code: Optional[str]) -> None:
-        state = code if code in ("unreachable", "key_rejected") else "ok"  # any other answer: Lambda answered
+        # blocked: the CDN in front of the API refused the request, so nothing was learned either
+        state = code if code in API_STATES else "ok"  # any other answer: Lambda answered
         with self._lock:
             self._api = (key, state)
 

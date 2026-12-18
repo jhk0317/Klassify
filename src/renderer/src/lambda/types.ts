@@ -71,7 +71,7 @@ export interface LambdaBilling {
 export interface LambdaStatus {
   key: boolean;
   hf_token: boolean;
-  lambda: "no_key" | "ok" | "unreachable" | "key_rejected";
+  lambda: "no_key" | "ok" | "unreachable" | "key_rejected" | "blocked";
   api: string;
   ssh: string;
   ssh_fingerprint: string | null;

@@ -14,7 +14,7 @@ import threading
 import time
 import unittest
 
-from klass_app import lambda_manager, lambda_ssh
+from klass_app import lambda_api, lambda_manager, lambda_ssh
 from klass_app.lambda_manager import _iso, cost_cents
 from tests import fake_lambda_api
 from tests.lambda_fakes import LAMBDA_KEY, LambdaFakes
@@ -668,6 +668,17 @@ class TerminateTest(MonitorTestBase):
         self.assertEqual(self.fakes.instances(), {})
         self.assertIn(("lost", ep["id"], "gone"), self.events)  # F6: a batch on it must not relaunch by itself
 
+
+    def test_a_blocked_answer_is_its_own_lambda_state(self):  # M10: never "ok" in the pill's unknown-state line
+        ep = self.fakes.endpoint()
+        sv = self.launch_to(ep)
+        self.patch(lambda_api, "USER_AGENT", "Python-urllib/3.9")  # the agent Cloudflare answers with a bare 403
+        self.assertFalse(self.mgr.terminate(sv["id"], reason="user"))
+        self.assertEqual(self.mgr.status()["lambda"], "blocked")
+        self.assertEqual(self.serving(sv["id"])["terminate_pending"], True)
+        lambda_api.USER_AGENT = "Klassify (desktop)"
+        self.assertTrue(self.mgr.terminate(sv["id"], reason="user"))
+        self.assertEqual(self.mgr.status()["lambda"], "ok")
 
 if __name__ == "__main__":
     unittest.main()
