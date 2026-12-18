@@ -580,6 +580,14 @@ describe("StepRun", () => {
       expect(screen.queryByText("알 수 없는 오류입니다.")).toBeNull();
     });
 
+    it("lambda_prep_failed with only an ending entry and no reason still offers 다시 띄우기", async () => {
+      const h = await mount(lam("lambda_prep_failed", [prepOf({ state: "terminating", step: 7, reason: null })]));
+      expect(screen.getByText("알 수 없는 오류입니다.")).toHaveClass("sig");
+      expect(screen.queryByText(/GPU 준비 중/)).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "다시 띄우기" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(count(h, "POST", "/v1/batches/b1/resume")).toBe(1);
+    });
+
     it("lambda_queue is a plain note", async () => {
       await mount(lam("lambda_queue"));
       expect(screen.getByText("앞의 배치가 GPU 서버를 준비하고 있어 기다립니다.")).not.toHaveClass("sig");

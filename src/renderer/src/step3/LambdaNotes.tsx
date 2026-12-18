@@ -122,12 +122,19 @@ export function LambdaNotes({ run, refresh }: { run: RunView; refresh: () => Pro
   const tag = (p: LambdaPrep) => (prep.length > 1 && p.label ? `${p.label}: ` : "");
   const banner = (p: LambdaPrep) => (p.state !== null && LAUNCHING.includes(p.state)) || (code === "lambda_prep" && p.state === null);
   const broken = (p: LambdaPrep) => p.reason !== null || p.state === "failed" || p.state === "stalled";
+  // Nothing of its own to say about any entry (none listed, or one that is ending): the batch's note, with its reason
+  // (the note reads "...could not be prepared: <reason>"), so the paused batch always has 다시 띄우기.
+  const own = prep.filter((p) => !banner(p) && broken(p));
+  const noteReason = (run.note ?? "").split(/:\s*/).slice(1).join(": ") || null;
+  const failures = code !== "lambda_prep_failed" ? []
+    : own.length > 0 ? own
+    : prep.some(banner) ? [] : [{ ...NONE, reason: noteReason }];
   return (
     <>
       {prep.filter(banner).map((p) => <PrepBanner key={p.endpoint_id} prep={p} tag={tag(p)} refresh={refresh} />)}
       {(code === "lambda_paused" || code === "lambda_gone" || code === "lambda_queue") && <Held code={code} batchId={batchId} refresh={refresh} />}
-      {code === "lambda_prep_failed" && (prep.length > 0 ? prep.filter((p) => !banner(p) && broken(p)) : [NONE]).map((p) =>
-        p.reason === "no_capacity"
+      {failures.map((p) =>
+        p.reason === "no_capacity" && p.endpoint_id
           ? <Capacity key={p.endpoint_id} prep={p} tag={tag(p)} refresh={refresh} />
           : <Failed key={p.endpoint_id || "none"} prep={p} tag={tag(p)} batchId={batchId} refresh={refresh} />)}
     </>

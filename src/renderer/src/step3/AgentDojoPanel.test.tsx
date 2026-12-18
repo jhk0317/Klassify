@@ -176,7 +176,7 @@ describe("AgentDojoPanel", () => {
       const post = calls.find((c) => c[1] === "/v1/lambda/servings");
       expect(post?.[2]).toEqual({ endpoint_id: "e1", instance_type: "gpu_1x_a6000", region: "us-west-1", purpose: "batch" });
       expect(screen.getByText("GPU 서버를 띄웠습니다. 준비되면 이어서 돌리기를 누르세요.")).toBeInTheDocument();
-      expect(calls.some((c) => c[0] === "POST" && c[1].includes("/agentdojo") && /resume/.test(JSON.stringify(c[2])))).toBe(false);
+      expect(calls.some((c) => c[0] === "POST" && c[1].endsWith("/agentdojo/resume"))).toBe(false);
     });
 
     it("two jobs of one endpoint share one table", async () => {
