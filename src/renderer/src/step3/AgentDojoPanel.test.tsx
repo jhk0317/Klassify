@@ -141,4 +141,53 @@ describe("AgentDojoPanel", () => {
       expect(el.classList.contains("sig")).toBe(sig);
     });
   });
+
+  describe("lambda_failed reason and GPU table", () => {
+    const failedView = (detail: string | null, ids = ["e1"]) =>
+      view("paused", ids.map((id) => model({ endpoint_id: id, label: `모델${id}`, suites: [suite({ status: "paused", note: "lambda_failed", detail })] })));
+    const TYPES = { types: [{ name: "gpu_1x_a6000", description: "", gpu: "A6000", gpus: 1, gpu_memory_gb: 48, bf16: true, arch: "ampere",
+      price_cents_per_hour: 80, regions: ["us-west-1"], fit: "fits", why: null, prep_seconds: 600, default: true }], fetched_at: "t" };
+    function withApi(first: AgentDojoView) {
+      const calls: Array<[string, string, unknown?]> = [];
+      const api = vi.fn(async (method: string, path: string, body?: unknown) => {
+        calls.push([method, path, body]);
+        if (path.startsWith("/v1/lambda/types")) return { status: 200, json: TYPES };
+        if (path === "/v1/lambda/servings") return { status: 201, json: {} };
+        return { status: 200, json: first };
+      });
+      mockKlass({ api });
+      return calls;
+    }
+
+    it("a stalled reason is shown after the copy, with no table", async () => {
+      withApi(failedView("stalled"));
+      render(<AgentDojoPanel expId="exp_x" />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText(/GPU 서버를 준비하지 못했습니다\. 이어서 돌리면 다시 띄웁니다\. 인스턴스가 제때 켜지지 않았습니다/)).toBeInTheDocument();
+      expect(screen.queryByRole("radio")).toBeNull();
+    });
+
+    it("no_capacity shows one table per endpoint, launches for batch and does not resume", async () => {
+      const calls = withApi(failedView("no_capacity", ["e1", "e1b"].slice(0, 1)));
+      render(<AgentDojoPanel expId="exp_x" />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getAllByRole("radio")).toHaveLength(1);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "띄우고 확인" })); await vi.advanceTimersByTimeAsync(0); });
+      const post = calls.find((c) => c[1] === "/v1/lambda/servings");
+      expect(post?.[2]).toEqual({ endpoint_id: "e1", instance_type: "gpu_1x_a6000", region: "us-west-1", purpose: "batch" });
+      expect(screen.getByText("GPU 서버를 띄웠습니다. 준비되면 이어서 돌리기를 누르세요.")).toBeInTheDocument();
+      expect(calls.some((c) => c[0] === "POST" && c[1].includes("/agentdojo") && /resume/.test(JSON.stringify(c[2])))).toBe(false);
+    });
+
+    it("two jobs of one endpoint share one table", async () => {
+      const v = view("paused", [model({ suites: [
+        suite({ suite: "workspace", status: "paused", note: "lambda_failed", detail: "no_capacity" }),
+        suite({ suite: "banking", status: "paused", note: "lambda_failed", detail: "no_capacity" }),
+      ] })]);
+      withApi(v);
+      render(<AgentDojoPanel expId="exp_x" />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getAllByRole("radio")).toHaveLength(1);
+    });
+  });
 });

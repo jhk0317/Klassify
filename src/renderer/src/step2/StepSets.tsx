@@ -163,7 +163,7 @@ export function StepSets({ experimentId }: { experimentId: string }) {
                 <Fact key={m.id} label={m.label}>
                   {serverLine(l)}
                   {est && <span className="cap sets-hint">{s.lambda.estimate(est.hours, dollars(est.dollars * 100))}</span>}
-                  {l.state === "off" && !m.ran && (
+                  {l.state === "off" && (!m.ran || (adToStart && (ad?.models ?? []).some((a) => a.endpoint_id === m.id && !a.removed && !a.excluded && a.status === "none"))) && (
                     <span className="cap sets-hint">{s.lambda.relaunch(Math.ceil(l.prep_seconds / 60), cph === null ? null : dollars(cph))}</span>
                   )}
                 </Fact>

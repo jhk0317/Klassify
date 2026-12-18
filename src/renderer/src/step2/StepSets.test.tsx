@@ -372,6 +372,17 @@ describe("StepSets", () => {
       expect(screen.queryByText(/예상 GPU 시간/)).toBeNull();
     });
 
+    it("an AgentDojo start relaunches a model that already ran, so the relaunch line is shown, the estimate is not", async () => {
+      const ranOff = { ...lam({ state: "off" }), ran: true };
+      setup({ models: [ranOff] as never, ad: { env: ENV, run: null, models: [adModel("tiny")] } as never });
+      render(<StepSets experimentId="exp_x" />);
+      await screen.findByText("vLLM 0.35.0 hermes bf16 32k");
+      expect(screen.queryByText(/다시 띄웁니다/)).toBeNull(); // AgentDojo is off: nothing will start the GPU
+      fireEvent.click(await screen.findByRole("checkbox", { name: "AgentDojo" }));
+      expect(await screen.findByText("실행 시작 때 같은 설정으로 다시 띄웁니다(준비 약 12분, 시간당 $1.09)")).toBeInTheDocument();
+      expect(screen.queryByText(/예상 GPU 시간/)).toBeNull();
+    });
+
     it("shows no estimate when no probe measured the median", async () => {
       setup({ models: [lam({ median_seconds: null })] as never });
       render(<StepSets experimentId="exp_x" />);

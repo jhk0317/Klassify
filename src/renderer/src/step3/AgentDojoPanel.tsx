@@ -1,5 +1,7 @@
 import { Fragment, useRef, useState } from "react";
 import { controlAgentDojo, installAgentDojo, type AdEnv, type AdModel } from "../api";
+import { GpuLaunch } from "./LambdaNotes";
+import { reasonText } from "../lambda/lines";
 import { useAgentDojo } from "../agentdojo/useAgentDojo";
 import ko from "../copy/ko";
 import { Button } from "../ui/Button";
@@ -40,7 +42,9 @@ function noteOf(note: string | null, detail: string | null): { text: string; sig
   if (!note) return null;
   if (note === "setup") return { text: r.notes.setup(detail ?? ""), sig: true };
   const t = (r.notes as Record<string, unknown>)[note];
-  return typeof t === "string" ? { text: t, sig: note !== "lambda" } : null;
+  if (typeof t !== "string") return null;
+  // a failed GPU server says why, after the line that says what resuming does
+  return { text: note === "lambda_failed" && detail ? `${t} ${reasonText(detail)}` : t, sig: note !== "lambda" };
 }
 
 function ModelRows({ m }: { m: AdModel }) {
@@ -74,6 +78,7 @@ export function AgentDojoPanel({ expId }: { expId: string }) {
   const [busy, setBusy] = useState(false);
   const sending = useRef(false); // one press sends one request
   const [refused, setRefused] = useState(false);
+  const [launched, setLaunched] = useState<Set<string>>(new Set()); // endpoints whose GPU server was launched from here
   const run = view?.run;
   if (!view || !run) return null;
 
@@ -84,6 +89,9 @@ export function AgentDojoPanel({ expId }: { expId: string }) {
   const errors = ordered.reduce((n, m) => n + m.errors, 0);
   const notes = suites.map(({ m, s }) => ({ key: `${m.endpoint_id}/${s.suite}`, note: noteOf(s.note, s.detail), m, s }))
     .filter((n) => n.note && (n.s.status === "paused" || n.s.status === "failed"));
+
+  // one GPU table per endpoint whose server could not get a GPU, even when several jobs share it
+  const noCapacity = [...new Set(suites.filter(({ s }) => s.note === "lambda_failed" && s.detail === "no_capacity").map(({ m }) => m.endpoint_id))];
 
   async function send(call: () => Promise<unknown>) {
     if (sending.current) return;
@@ -118,6 +126,12 @@ export function AgentDojoPanel({ expId }: { expId: string }) {
       </div>
       {notes.map((n) => (
         <p key={n.key} className={`${n.note?.sig ? "sig " : ""}run-note`} role="status">{`${n.m.label} ${n.s.suite}: ${n.note?.text}`}</p>
+      ))}
+      {noCapacity.map((id) => (
+        <div key={id}>
+          <GpuLaunch endpointId={id} refresh={refresh} onLaunched={() => setLaunched((l) => new Set(l).add(id))} />
+          {launched.has(id) && <p className="run-note" role="status">{r.launched}</p>}
+        </div>
       ))}
       <div className="run-ad-actions">
         {active && <Button disabled={busy} onClick={() => { void control("pause"); }}>{r.pause}</Button>}

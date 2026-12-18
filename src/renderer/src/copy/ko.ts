@@ -382,6 +382,7 @@ const ko = {
         lambda_failed: "GPU 서버를 준비하지 못했습니다. 이어서 돌리면 다시 띄웁니다.",
         setup: (d: string) => `러너를 준비하지 못했습니다: ${d}`,
       },
+      launched: "GPU 서버를 띄웠습니다. 준비되면 이어서 돌리기를 누르세요.",
       envFailed: (why: string) => `${why}. 다시 설치를 누르세요.`,
       pause: "멈추기",
       resume: "이어서 돌리기",
