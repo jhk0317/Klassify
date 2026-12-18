@@ -104,3 +104,17 @@ describe("codeOf", () => {
     expect(codeOf(new Error("Error invoking remote method 'x': Error: lambda_instance_on"))).toBe("lambda_instance_on");
   });
 });
+
+describe("lambda copy", () => {
+  it("rounds a duration before it splits it into minutes (M9)", () => {
+    const seconds = ko.lambda.progress.seconds;
+    expect(seconds(59.6)).toBe("1분 0초");
+    expect(seconds(119.6)).toBe("2분 0초");
+    expect(seconds(70)).toBe("1분 10초");
+    expect(seconds(5.4)).toBe("5초");
+  });
+
+  it("the ending reason names no button, as the AgentDojo panel has none of that name (M7)", () => {
+    expect(ko.lambda.reasons.ending).toBe("이전 GPU 서버가 아직 꺼지지 않아 새로 띄우지 못했습니다. 잠시 뒤 다시 누르세요.");
+  });
+});

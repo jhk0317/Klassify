@@ -653,7 +653,10 @@ const ko = {
     },
     progress: {
       title: "GPU 준비",
-      seconds: (n: number) => (n >= 60 ? `${Math.floor(n / 60)}분 ${Math.round(n % 60)}초` : `${Math.round(n)}초`),
+      seconds: (n: number) => {
+        const s = Math.round(n); // rounded first: 119.6 is 2분 0초, never 1분 60초
+        return s >= 60 ? `${Math.floor(s / 60)}분 ${s % 60}초` : `${s}초`;
+      },
       lines: [
         "앱이 만든 SSH 키를 Lambda에 등록하고 인스턴스를 만듭니다.",
         "인스턴스가 켜지기를 기다립니다.",
@@ -721,7 +724,7 @@ const ko = {
       server_changed: "서버 설정이 달라져 이어 쓰지 못했습니다.",
       tunnel_failed: "SSH 터널을 열지 못했습니다.",
       ssh_failed: "SSH로 인스턴스에 연결하지 못했습니다.",
-      ending: "이전 GPU 서버가 아직 꺼지지 않아 새로 띄우지 못했습니다. 잠시 뒤 다시 띄우기를 누르세요.",
+      ending: "이전 GPU 서버가 아직 꺼지지 않아 새로 띄우지 못했습니다. 잠시 뒤 다시 누르세요.",
       stalled: "인스턴스가 제때 켜지지 않았습니다. 요금이 계속될 수 있으니 종료하세요.",
       token_left: "내려받은 뒤 인스턴스에서 토큰을 지우지 못했습니다. 인스턴스를 종료하세요.",
       vllm_failed: "vLLM이 시작되지 않았습니다.",
