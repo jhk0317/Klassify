@@ -151,16 +151,85 @@ class RunLiveMoreTest(CleanupBase):
         self.assertEqual(self.fakes.instances(), {})
 
     def test_a_run_whose_reattach_fails_fails_fast(self):
-        def broken(ctx, serving_id, endpoint_id, dl):
-            raise lambda_live.LiveFailure("the serving is failed at step 6 (vllm), reason vllm_failed", "vllm_failed")
+        """The instance stops answering the pinned way as the engine reopens: the real _reattached raises at once."""
+        real_open, calls = lambda_live._open, []
 
-        with mock.patch.object(lambda_live, "_reattached", broken):
-            with self.assertRaises(lambda_live.LiveFailure):
+        def reopen(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                self.fakes.edit_ssh(lambda st: st.update(host_key_mismatch=True))
+            return real_open(*args, **kwargs)
+
+        started = time.monotonic()
+        with mock.patch.object(lambda_live, "_open", reopen):
+            with self.assertRaises(lambda_live.LiveFailure) as caught:
+                self.run_live(deadline=120)
+        self.assertEqual(caught.exception.code, "host_key_mismatch")
+        self.assertLess(time.monotonic() - started, 40)
+        self.assertEqual(self.fakes.instances(), {})
+
+    def test_sigterm_during_cleanup_does_not_cut_it_short(self):
+        self.fakes.set_step("vllm_start", code=1, err="boom")
+        real = lambda_live.cleanup
+
+        def cleanup(*args, **kwargs):
+            os.kill(os.getpid(), signal.SIGTERM)  # a second signal while the cleanup runs
+            os.kill(os.getpid(), signal.SIGHUP)
+            return real(*args, **kwargs)
+
+        restore = lambda_live.exit_on_signals()
+        self.addCleanup(restore)
+        with mock.patch.object(lambda_live, "cleanup", cleanup):
+            with self.assertRaises(lambda_live.LiveFailure):  # not SystemExit
                 self.run_live()
         self.assertEqual(self.fakes.instances(), {})
 
 
 class SignalTest(unittest.TestCase):
+    def test_the_key_count_script_never_puts_the_key_in_an_external_command(self):
+        script = lambda_live.KEY_COUNT
+        self.assertNotIn('grep -cF -- "$k"', script)
+        self.assertIn('grep -cFf <(printf', script)  # the pattern comes from a builtin through a descriptor
+        self.assertNotIn("$k", script.replace("<(printf '%s\\n' \"$k\")", ""))
+        self.assertNotIn("--", script.split("grep", 1)[1].split("|")[0])
+
+    def test_the_models_check_ignores_system_proxies(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200 if self.headers.get("Authorization") == "Bearer k" else 401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = "http://127.0.0.1:%d/v1" % server.server_address[1]
+        proxy = {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"}
+        with mock.patch.dict(os.environ, proxy):
+            os.environ.pop("NO_PROXY", None)
+            os.environ.pop("no_proxy", None)
+            self.assertIs(lambda_live._models_answer(url, "k"), True)
+            self.assertIs(lambda_live._models_answer(url, "wrong"), False)
+
+    def test_sigterm_and_sighup_are_ignored_inside_the_shield(self):
+        restore = lambda_live.exit_on_signals()
+        try:
+            with lambda_live.sigint_ignored():
+                for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                    os.kill(os.getpid(), sig)
+                time.sleep(0.1)  # nothing raised
+            with self.assertRaises(SystemExit):  # the handler is back after
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(1)
+        finally:
+            restore()
+
     def test_sigterm_and_sighup_raise_system_exit_until_restored(self):
         restore = lambda_live.exit_on_signals()
         try:

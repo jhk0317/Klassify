@@ -47,7 +47,7 @@ RECORD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.pat
 WATCHDOG_HOURS = 6  # an instance leaked after step 4 ends on its own sooner than the default 12 h
 INFLIGHT_WAIT = 60.0
 KEY_COUNT = ("IFS= read -r k; L=$(sudo -n docker logs klassify-vllm 2>&1) || exit 3; "
-             "printf '%s\\n' \"$L\" | grep -cF -- \"$k\"; true")
+             "printf '%s\\n' \"$L\" | grep -cFf <(printf '%s\\n' \"$k\"); true")  # printf is a builtin: the key is never in argv
 
 
 class LiveFailure(Exception):
@@ -76,19 +76,23 @@ def _say(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
 
 
+SHIELDED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
 @contextlib.contextmanager
 def sigint_ignored():
-    """Ctrl-C does nothing inside (the close and the cleanup must finish); the old handler is back after. Only the main
-    thread can change a handler."""
+    """Ctrl-C, SIGTERM and SIGHUP do nothing inside (the close and the cleanup must finish); the old handlers are back
+    after. Only the main thread can change a handler."""
     try:
-        old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        old = {sig: signal.signal(sig, signal.SIG_IGN) for sig in SHIELDED}
     except ValueError:
         yield
         return
     try:
         yield
     finally:
-        signal.signal(signal.SIGINT, old)
+        for sig, previous in old.items():
+            signal.signal(sig, previous)
 
 
 def exit_on_signals():
@@ -246,9 +250,16 @@ def _reattached(ctx, serving_id, endpoint_id, dl) -> bool:
             return current
         return None
     _, url = dl.wait("the server was picked up again", back)
-    request = urllib.request.Request(url + "/models", headers={"Authorization": "Bearer " + _server_key(ctx, endpoint_id)})
+    return _models_answer(url, _server_key(ctx, endpoint_id))
+
+
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the tunnel is on 127.0.0.1: no proxy, as the engine's
+
+
+def _models_answer(url, key) -> bool:
+    request = urllib.request.Request(url + "/models", headers={"Authorization": "Bearer " + key})
     try:
-        with urllib.request.urlopen(request, timeout=30) as resp:
+        with _DIRECT.open(request, timeout=30) as resp:
             return resp.status == 200
     except OSError:
         return False
