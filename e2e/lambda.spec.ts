@@ -49,6 +49,7 @@ test("Lambda: check, launch, probe, add, run, keep over a quit, reopen, terminat
     await page.getByRole("button", { name: "띄우고 확인" }).click();
     const steps = page.getByRole("region", { name: "GPU 준비" });
     await expect(steps).toContainText("켜졌습니다", { timeout: 120_000 });
+    await expect(page.locator(".hd-bill")).toContainText("GPU A6000 시간당 $1.09");
 
     // 3, 4
     await expect(page.getByRole("region", { name: "도구 호출 확인" })).toContainText("9개 모두 통과해 이 실험에 추가했습니다.", { timeout: 60_000 });
@@ -95,8 +96,11 @@ test("Lambda: check, launch, probe, add, run, keep over a quit, reopen, terminat
     expect(Object.keys(instances())).toEqual([instanceId]);
 
     // 8. the pill leads to Settings' Lambda section; 종료 ends the instance and the pill goes
+    // a short window (the test lowers the app's minimum height) puts the Lambda section below the fold, so only the pill link's scroll can bring its heading into view
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.setMinimumSize(1024, 300); w.setContentSize(1280, 420); });
     await page.locator("a.hd-bill-link").click();
-    await expect(page.locator("#lambda-section")).toBeInViewport();
+    const sectionHead = page.locator("#lambda-section h2");
+    await expect(sectionHead).toBeInViewport({ ratio: 1 });
     await page.getByRole("list", { name: "켜진 인스턴스" }).getByRole("button", { name: "종료" }).click();
     await expect(page.locator(".hd-bill")).toHaveCount(0, { timeout: 30_000 });
     expect(instances()).toEqual({});
