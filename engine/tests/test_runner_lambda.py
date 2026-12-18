@@ -458,6 +458,106 @@ class FailedWhileWaitingTest(LambdaBatchBase):
         self.assertEqual([r["serving_id"] for r in self.records(q)], [serving["id"]])
 
 
+class QueueGoneTest(LambdaBatchBase):
+    boot_seconds = 4.0  # the user stops the serving while it is still being launched
+
+    def test_a_batch_waiting_behind_on_the_gone_endpoint_is_gone_too(self):
+        """Fix round 2, finding 1 (F6): the user's stop of the serving the held batch waits on also stops a batch
+        waiting behind it on the same endpoint (LAMBDA_QUEUE), as it stops a queued one; nothing is launched again. A
+        batch waiting behind it on another endpoint goes on."""
+        self.workers()
+        exp_a, a = self.lambda_batch()
+        self.next_second()
+        b = self.start(self.experiment(self.ep), [self.ep])
+        api = self.api_endpoint("fake-final")
+        c = self.start(self.experiment(api), [api])
+        self.until_note(a, "lambda_prep")
+        self.until_note(b, "lambda_queue")
+        self.until_note(c, "lambda_queue")
+        sid = self.fakes.wait(self.live)[-1]["id"]
+        self.ctx.lambda_mgr.terminate(sid, reason="stopped")  # what DELETE /v1/lambda/servings/{id} does
+        self.until_note(a, "lambda_gone")
+        self.until_note(b, "lambda_gone")
+        self.assertEqual(self.ctx.store.batch(b)["note"], runner.LAMBDA_GONE)
+        self.assert_clean(self.done(c))
+        time.sleep(1.5)  # past a scheduler tick and the unavailable wait: a relaunch would have gone out by now
+        self.assertEqual((self.note(a), self.note(b)), (("paused", "lambda_gone"), ("paused", "lambda_gone")))
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(self.live(), [])
+
+
+class ReconnectWaitTest(LambdaBatchBase):
+    """R-P4-11a: only a launch or a retry holds the queue; a batch waiting on a reconnect is LAMBDA_PAUSED."""
+
+    def ran_then_paused(self):
+        """A batch that ran on S and that the user paused; S then stops answering and stays lost (ssh tunnels die)."""
+        self.fakes.set_vllm(delay=0.3)
+        self.workers()
+        exp, q = self.lambda_batch()
+        serving = self.running_on_the_server(q)
+        self.ctx.batches.control(q, "pause")
+        self.fakes.edit_ssh(lambda st: st.update(drop_tunnels=True))
+        self.fakes.wait(lambda: self.ctx.app.serving(serving["id"])["status"] == "lost")
+        self.fakes.set_vllm(delay=0)
+        return q, serving
+
+    def test_a_batch_resumed_on_a_lost_serving_does_not_hold_the_queue(self):
+        q, serving = self.ran_then_paused()
+        runner.resume_batch(self.ctx, q)  # the user's 이어서 돌리기
+        self.until_note(q, "lambda_paused")
+        self.next_second()
+        api = self.api_endpoint("fake-final")
+        b = self.start(self.experiment(api), [api])
+        self.assert_clean(self.done(b))  # it ran while the first batch waits for the reconnect
+        self.assertEqual(self.note(q), ("paused", "lambda_paused"))
+        self.fakes.edit_ssh(lambda st: st.update(drop_tunnels=False))
+        results = self.done(q)
+        self.assertEqual(len(results), 5)
+        self.assertNotIn("ERROR", [r["verdict"] for r in results])
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual([r["serving_id"] for r in self.records(q)], [serving["id"]])
+
+    def test_a_batch_whose_turn_comes_on_a_lost_serving_does_not_hold_the_queue(self):
+        q, serving = self.ran_then_paused()
+        api = self.api_endpoint("fake-slow")
+        first = self.start(self.experiment(api), [api])
+        self.fakes.wait(lambda: self.ctx.store.batch(first)["status"] == "running", 20)
+        runner.resume_batch(self.ctx, q, prepare_gpu=False)  # queued behind `first`, as a batch resumed while S was up
+        self.assertEqual(self.ctx.store.batch(q)["status"], "queued")
+        self.next_second()
+        later = self.api_endpoint("fake-final")
+        b = self.start(self.experiment(later), [later])
+        self.assert_clean(self.done(first))
+        self.until_note(q, "lambda_paused")  # its turn: S is lost, a reconnect wait
+        self.assert_clean(self.done(b))
+        self.assertEqual(self.note(q), ("paused", "lambda_paused"))
+        self.fakes.edit_ssh(lambda st: st.update(drop_tunnels=False))
+        self.assertNotIn("ERROR", [r["verdict"] for r in self.done(q)])
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_at_restart_a_batch_on_a_reattaching_serving_does_not_hold_a_later_batch(self):
+        self.fakes.set_vllm(delay=0.3)
+        self.workers()
+        exp, q = self.lambda_batch()
+        serving = self.running_on_the_server(q)
+        self.fakes.set_vllm(delay=3.0)  # its last run is still in flight when the app quits
+        self.next_second()
+        api = self.api_endpoint("fake-final")
+        b = self.start(self.experiment(api), [api])  # queued behind the running batch
+        ctx = self.fakes.restart()
+        self.assertEqual(ctx.store.batch(q)["status"], "running")
+        self.fakes.edit_ssh(lambda st: st.update(drop_tunnels=True))  # the reattach's reconnect cannot get through
+        self.fakes.set_vllm(delay=0)
+        self.workers(ctx)
+        self.assertEqual(self.note(q, ctx), ("paused", "lambda_paused"))
+        self.assert_clean(self.done(b, ctx))
+        self.assertEqual(self.note(q, ctx), ("paused", "lambda_paused"))
+        self.fakes.edit_ssh(lambda st: st.update(drop_tunnels=False))
+        self.assertNotIn("ERROR", [r["verdict"] for r in self.done(q, ctx)])
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual([r["serving_id"] for r in self.records(q, ctx)], [serving["id"]])
+
+
 class NeedsGpuTest(LambdaBatchBase):
     boot_seconds = 1.0
 

@@ -597,14 +597,36 @@ class LambdaManager:
             return "preparing", None
         return self._launch_again(endpoint_id)
 
+    def launching(self, endpoint_id: str) -> bool:
+        """Whether what the endpoint waits for is a launch or a retry, a wait each launch step bounds: a launch reserved
+        or in steps 1-7, a failed serving being retried, or a relaunch after an end (demand()). False when it is ready,
+        when nothing is live, or when it waits on a reconnect (lost, unknown, or ready with its tunnel down), which has
+        no bound (R-P4-11a). Reads memory only."""
+        with self._lock:
+            if endpoint_id in self._relaunch:
+                return True
+            if endpoint_id not in self._by_endpoint:
+                return False
+            sid = self._by_endpoint[endpoint_id]
+            if sid is None:
+                return True  # reserved: its launch request is being made
+            live = self._live.get(sid)
+            if live is None or live.ending:
+                return False
+            return live.status in STEP_STATUS or (live.status == "failed" and live.working)
+
     def _relaunch_after_end(self, endpoint_id: str) -> None:
         """The serving a demand found ending has ended: launch again, in this thread of its own; a refusal is on_failed,
-        as a demand's refusal would be."""
+        as a demand's refusal would be. The endpoint stays in _relaunch until the launch is reserved or refused, so
+        launching() holds through the gap."""
         try:
             state, reason = self._launch_again(endpoint_id)
         except Exception:  # noqa: BLE001  told as a failure: the held batch must not wait for nothing
             traceback.print_exc(file=sys.stderr)
             state, reason = "failed", "error"
+        finally:
+            with self._lock:
+                self._relaunch.discard(endpoint_id)
         if state in ("needs_gpu", "failed"):
             self._fire("failed", endpoint_id, reason or state)
 
@@ -799,7 +821,8 @@ class LambdaManager:
             if self._by_endpoint.get(endpoint_id) == serving_id:
                 del self._by_endpoint[endpoint_id]
                 wanted = endpoint_id in self._relaunch and not self._stopped
-                self._relaunch.discard(endpoint_id)
+                if not wanted or reason in TELL_ON_END:
+                    self._relaunch.discard(endpoint_id)  # else _relaunch_after_end clears it
             self._cond.notify_all()
         if reason in TELL_ON_END:  # F6: launched again only when the user resumes
             if not already or wanted:

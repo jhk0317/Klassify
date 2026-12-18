@@ -21,8 +21,10 @@ stored and uses no attempt, and the whole batch is held (§15.2) with a note:
   LAMBDA_PREP_FAILED  + the reason: no stock of the GPU (no_capacity: the user picks one), or the launch failed
 The manager's on_ready carries the held batches on, on_lost and on_failed set the notes. A batch held with LAMBDA_PREP
 keeps its turn (R-P4-11): a later batch the runner would take up meanwhile waits with LAMBDA_QUEUE (AppBatchRunner) and
-goes back to the queue, behind it, once no LAMBDA_PREP hold is ahead of it. LAMBDA_PAUSED, a loss mid-run whose
-reconnect may take long, does not hold the queue. Lock order: ctx.app.lock, then
+goes back to the queue, behind it, once no LAMBDA_PREP hold is ahead of it. LAMBDA_PREP is kept only while a GPU server
+of it is launched or retried, which its steps bound (R-P4-11a); a batch that waits only on a reconnect (a loss mid-run,
+a serving lost or unknown at its turn, a restart's reattach), which may take long, is LAMBDA_PAUSED and does not hold
+the queue. Lock order: ctx.app.lock, then
 the runner's cv, then the bench store. The manager is never called while holding ctx.batches.cv or ctx.app.lock (its
 methods write serving rows, and demand() may call Lambda), and lambda_uses, which the manager calls, takes neither.
 """
@@ -416,7 +418,8 @@ def resume_batch(ctx, batch_id, *, prepare_gpu=True):
     """Resume a paused batch and record the engine version that carries it on. A "docker" batch resumes only with its
     sandbox: when the sandbox is not ready but Docker is, the batch is held (SANDBOX_PREP) while it is made ready (the
     images prepared again if they are stale) and resumes on its own after; when Docker is not ready, SandboxOff.
-    A batch with a Lambda endpoint that is not ready is held (LAMBDA_PREP) while demand() readies each such endpoint,
+    A batch with a Lambda endpoint that is not ready is held (LAMBDA_PREP, then as _demand settles it: LAMBDA_PAUSED
+    when it waits only on a reconnect, as at a restart's reattach) while demand() readies each such endpoint,
     launching one where none is live: the user's resume is the consent (다시 띄우기, F6). Their on_ready carries it on;
     with every one ready, the servings that carry it on are recorded first. The manager is asked before the runner's
     lock is taken and after it is released (F5). With prepare_gpu False (a batch that never had a serving, at start:
@@ -648,10 +651,11 @@ def _lambda_turn(ctx, endpoint_id):
       LAMBDA_GONE    a serving it ran on has ended (no live serving left for that endpoint): nothing is launched
                      before the user resumes it (F6)
       LAMBDA_PAUSED  it has run on this endpoint since it was taken up: a loss mid-run, which the manager reconnects
-      LAMBDA_PREP    otherwise: its turn has come and its GPU is prepared, launched or prepared again (a serving that
-                     failed, stalled or was lost while it waited); it keeps its turn (R-P4-11)
-    Unless gone, demand() then readies every Lambda endpoint of it (one that is ready answers so), and a refusal ends
-    the hold with LAMBDA_PREP_FAILED. A batch already held, or paused for any other reason, is left as it is."""
+      LAMBDA_PREP    otherwise: its turn has come and its GPU is prepared (it keeps its turn while that is decided)
+    Unless gone, demand() then readies every Lambda endpoint of it (one that is ready answers so), and _demand settles
+    the note on what the manager answers (R-P4-11a): LAMBDA_PREP only while one is launched or retried, LAMBDA_PAUSED
+    when they wait only on a reconnect, LAMBDA_PREP_FAILED on a refusal. A batch already held, or paused for any other
+    reason, is left as it is."""
     with ctx.batches.cv:
         cur = ctx.batches.cur
         if cur is None or cur.status != "running" or endpoint_id not in lambda_endpoint_ids(cur.spec):
@@ -673,21 +677,27 @@ def _lambda_turn(ctx, endpoint_id):
 
 def _demand(ctx, batch_id, endpoint_ids):
     """demand() each endpoint for a batch just held (LAMBDA_PREP, LAMBDA_PAUSED), with no lock held. A refusal ends the
-    hold with LAMBDA_PREP_FAILED and the first reason (no_capacity: the user picks a GPU). When every Lambda endpoint is
-    ready already, their on_ready came before the hold: the batch goes on here."""
-    why = None
+    hold with LAMBDA_PREP_FAILED and the first reason (no_capacity: the user picks a GPU). Otherwise the hold's note
+    follows what the manager says it waits for (R-P4-11a), asked here with no lock held and written under the runner's
+    lock: LAMBDA_PREP, which holds the queue, while an endpoint is launched or retried (each step has its limit);
+    LAMBDA_PAUSED, which does not, when they are ready or wait only on a reconnect (no limit). When every Lambda
+    endpoint is ready already, their on_ready came before the hold: the batch goes on here."""
+    why, launching = None, False
+    mgr = ctx.lambda_mgr
     for endpoint_id in endpoint_ids:
-        mgr = ctx.lambda_mgr
         state, reason = mgr.demand(endpoint_id) if mgr is not None else ("failed", "stopping")
         if state in ("needs_gpu", "failed") and why is None:
             why = reason or state
-    if why is None:
-        _lambda_go(ctx, batch_id)
-        return
+        elif state == "preparing" and mgr.launching(endpoint_id):
+            launching = True
     with ctx.batches.cv:
         if _held_as(ctx, batch_id, _LAMBDA_WAITING):
-            ctx.store.update_batch(batch_id, note=LAMBDA_PREP_FAILED + why)
-    _release_queue(ctx)
+            note = LAMBDA_PREP_FAILED + why if why is not None else LAMBDA_PREP if launching else LAMBDA_PAUSED
+            if ctx.store.batch(batch_id)["note"] != note:
+                ctx.store.update_batch(batch_id, note=note)
+        _release_queue(ctx)  # a hold that no longer holds the queue lets the batches behind it go
+    if why is None:
+        _lambda_go(ctx, batch_id)
 
 
 def _lambda_go(ctx, batch_id):
@@ -727,15 +737,16 @@ def _lambda_ready(ctx, endpoint_id):
 def _lambda_lost(ctx, endpoint_id, code):
     """on_lost. "paused": the tunnel or vLLM stopped answering and a reconnect follows: the running batch on it pauses
     with LAMBDA_PAUSED; the runs it cut off are not stored and start over. "gone": the serving ended (its instance is
-    gone, or the user, abort or quit ended it): that batch, the queued ones on it and those held for it get LAMBDA_GONE
-    and wait for the user's resume (F6)."""
+    gone, or the user, abort or quit ended it): that batch, the queued ones on it (LAMBDA_QUEUE ones included) and
+    those held for it get LAMBDA_GONE and wait for the user's resume (F6)."""
     gone = code == "gone"
     with ctx.batches.cv:
         cur = ctx.batches.cur
         ids = [cur.id] if cur is not None and cur.status == "running" and endpoint_id in lambda_endpoint_ids(cur.spec) else []
-        if gone:
+        if gone:  # a batch waiting behind another's GPU preparation (LAMBDA_QUEUE) counts as a queued one
             for r in _using(ctx, endpoint_id, "status IN ('queued', 'paused')"):
-                if (r["status"] == "queued" or r["note"] in _LAMBDA_WAITING) and r["batch_id"] not in ids:
+                waits = r["status"] == "queued" or r["note"] in _LAMBDA_WAITING or r["note"] == LAMBDA_QUEUE
+                if waits and r["batch_id"] not in ids:
                     ids.append(r["batch_id"])
         for bid in ids:
             if _status(ctx, bid, ctx.store.batch(bid)["status"]) in ("queued", "running"):
@@ -757,8 +768,8 @@ def _lambda_failed(ctx, endpoint_id, reason):
 def lambda_launched(ctx, endpoint_id):
     """POST /v1/lambda/servings launched the endpoint for a batch (purpose "batch": the GPU table of a batch whose GPU
     could not be prepared, or whose instance is gone). The batches waiting for the user on it (LAMBDA_PREP_FAILED,
-    LAMBDA_GONE) are held again with LAMBDA_PREP, and their other Lambda endpoints are demanded too (the user's launch
-    carries the batch on); on_ready carries them on. Called with no lock held."""
+    LAMBDA_GONE) are held again with LAMBDA_PREP, and their Lambda endpoints are demanded (the user's launch carries the
+    batch on; the launched one answers that it is launching); on_ready carries them on. Called with no lock held."""
     def waits_for_user(note):
         return (note or "").startswith(LAMBDA_PREP_FAILED) or note == LAMBDA_GONE
     chosen = [r["batch_id"] for r in _using(ctx, endpoint_id, "status='paused'") if waits_for_user(r["note"])]
@@ -768,9 +779,9 @@ def lambda_launched(ctx, endpoint_id):
             b = ctx.store.batch(bid)
             if _status(ctx, bid, b["status"]) == "paused" and waits_for_user(b["note"]):
                 ctx.store.update_batch(bid, note=LAMBDA_PREP)
-                held.append((bid, [e for e in lambda_endpoint_ids(b["spec"]) if e != endpoint_id]))
-    for bid, others in held:
-        _demand(ctx, bid, others)
+                held.append((bid, lambda_endpoint_ids(b["spec"])))
+    for bid, endpoint_ids in held:
+        _demand(ctx, bid, endpoint_ids)
 
 
 def _ran_on_an_ended_serving(ctx, spec):
