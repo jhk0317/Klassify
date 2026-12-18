@@ -36,7 +36,6 @@ export function ServingSteps({ view, busy, error, onStop, onRetry, onTerminate }
               <span className="n cap">{i + 1}</span>
               <div className="what">
                 <span className={s.status === "fail" ? "strong" : ""}>{name}</span>
-                {s.status !== "fail" && <span className="cap step-line">{c.lines[i]}</span>}
                 {s.seconds !== null && <span className="cap">{c.seconds(s.seconds)}</span>}
                 {download && <span className="cap">{download}</span>}
                 {s.status === "fail" && <div className="why sig">{reasonText(view?.reason)}</div>}

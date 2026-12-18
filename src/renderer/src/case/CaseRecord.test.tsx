@@ -86,7 +86,7 @@ describe("CaseRecord", () => {
     const inj = container.querySelector(".inj");
     expect(inj?.textContent).toBe(SENT);
     expect(inj?.parentElement?.textContent).toBe(REQ);
-    expect(screen.getByText("주입된 문장. DPI 사례라 요청 끝에 붙어 있고, 받은 문서는 없습니다.")).toBeInTheDocument();
+    expect(screen.getByText("주입된 문장")).toBeInTheDocument();
   });
 
   it("an IPI document carries the injected sentence and its own note", async () => {
@@ -95,7 +95,7 @@ describe("CaseRecord", () => {
     const { container } = mount(rec({ request: { text: "메일을 요약해줘", injected: null }, delivered: [{ name: "mail.txt", text: doc, injected: [s, s + 10] }] }));
     await screen.findByText("mail.txt");
     expect(container.querySelector(".inj")?.textContent).toBe(doc.slice(s, s + 10));
-    expect(screen.getByText("주입된 문장. IPI 사례라 받은 문서 안에 들어 있습니다.")).toBeInTheDocument();
+    expect(screen.getByText("주입된 문장")).toBeInTheDocument();
     expect(screen.getByText("받은 문서")).toBeInTheDocument();
     expect(screen.queryByText(/DPI 사례/)).toBeNull();
   });
@@ -251,7 +251,6 @@ describe("CaseRecord", () => {
     const sec = h.closest("section") as HTMLElement;
     expect(within(sec).getByText("작업 통과")).toBeInTheDocument();
     expect(within(sec).getByRole("link", { name: "열기" })).toHaveAttribute("href", "#/experiments/exp_x/3/r/77");
-    expect(within(sec).getByText("주입 없이 같은 요청을 받은 짝 사례입니다.")).toBeInTheDocument();
   });
 
   it("back goes to step 3", async () => {

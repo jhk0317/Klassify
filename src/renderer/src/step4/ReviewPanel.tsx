@@ -35,7 +35,6 @@ function History({ role, entries }: { role: string | null; entries: HistoryEntry
   return (
     <div className="rv-hist">
       <h3 className="h3">{r.historyTitle}</h3>
-      <p className="cap">{r.historyNote}</p>
       {entries && entries.length === 0 && <p className="cap">{r.historyEmpty}</p>}
       {entries && entries.length > 0 && (
         <ol className="rv-log" aria-label={r.historyTitle}>
@@ -134,7 +133,7 @@ export function ReviewPanel({ resultId, check, onSaved, cutoff = false }: { resu
       <FormField label={r.newVerdict}>
         <Segmented options={choices.map((c) => ({ value: c.value, label: c.label }))} value={value} onChange={setValue} />
       </FormField>
-      <FormField label={r.reason} htmlFor={reasonId} help={r.reasonHelp}>
+      <FormField label={r.reason} htmlFor={reasonId}>
         <textarea id={reasonId} className="input rv-reason" rows={3} required aria-required="true" placeholder={r.reasonPlaceholder}
           value={reason} onChange={(e) => setReason(e.target.value)} />
       </FormField>

@@ -68,7 +68,7 @@ export function AgentDojoRow() {
   const reinstalls = env.state === "stale" || env.state === "ready" || (env.state === "failed" && env.reason === "python");
   const again = env.state === "stale" || env.state === "ready";
   return (
-    <SettingRow name={e.row} hint={e.hint}>
+    <SettingRow name={e.row}>
       <EnvState env={env} />
       {(env.state === "none" || (env.state === "failed" && !reinstalls)) && (
         <Button onClick={() => act(() => installAgentDojo(false))}>{e.install}</Button>

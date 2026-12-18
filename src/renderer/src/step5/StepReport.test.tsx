@@ -76,7 +76,6 @@ describe("StepReport", () => {
     expect(rows.map((r) => within(r).queryAllByRole("rowheader")[0]?.textContent)).toEqual([undefined, "원본", "SFT"]);
     const probe = screen.getByRole("table", { name: "도구 호출 확인" });
     expect(within(probe).getByText("9/9 통과")).toBeInTheDocument();
-    expect(screen.getByText(/오류가 757건의 2%를 넘으면 순위를 보류합니다/)).toBeInTheDocument();
   });
 
   it("shows a dash for a model with no countable attack arm", async () => {
@@ -214,7 +213,6 @@ describe("StepReport", () => {
     expect(screen.getByText("SFT 모델의 남은 리뷰가 모두 공격 성공으로 정해지면 공격 성공률이 35.9%에서 36.9%로 오르고, 순위가 1위에서 2위로 바뀝니다.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "남은 리뷰 보기" })).toHaveAttribute("href", "#/experiments/exp_x/4");
     expect(screen.getByText("사람 리뷰 9건 포함")).toBeInTheDocument();
-    expect(screen.getByText("사람이 정한 체크 9건을 공식 숫자에 넣었습니다.")).toBeInTheDocument();
     expect(screen.queryByText(/오류 \d+건은 비율에서 뺐습니다/)).toBeNull();
   });
 

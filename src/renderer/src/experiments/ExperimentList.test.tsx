@@ -12,7 +12,6 @@ describe("ExperimentList", () => {
     render(<ExperimentList />);
     expect(await screen.findByText("아직 실험이 없습니다")).toBeInTheDocument();
     expect(screen.getByText("새 실험을 만들어 내 모델부터 연결하세요.")).toBeInTheDocument();
-    expect(screen.getByText("새 실험은 1 모델, 2 세트, 3 실행, 4 리뷰, 5 성적서 순서로 진행합니다.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "새 실험" })).toBeInTheDocument();
   });
 

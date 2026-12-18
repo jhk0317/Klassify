@@ -126,10 +126,9 @@ describe("Settings", () => {
     expect(screen.getByText("메모리 2.0GB, 샌드박스 실행 한 번에 2개")).toBeInTheDocument();
   });
 
-  it("image none shows the hint and 지금 만들기 calls prepare", async () => {
+  it("image none shows 지금 만들기, which calls prepare", async () => {
     const k = withSandbox(() => sandbox({}, {}));
     render(<Settings />);
-    expect(await screen.findByText("Docker가 있으면 처음 실행할 때 만듭니다")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "지금 만들기" }));
     await waitFor(() => expect(k.api).toHaveBeenCalledWith("POST", "/v1/sandbox/prepare", undefined));
     expect(await screen.findByText("만드는 중 1/5 가짜 인터넷")).toBeInTheDocument();

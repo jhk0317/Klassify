@@ -54,7 +54,7 @@ describe("StepModels", () => {
     const submit = () => screen.getByRole("button", { name: "확인하고 추가" });
     await screen.findByRole("button", { name: "확인 다시 돌리기" });
     expect(submit()).toBeDisabled();
-    expect(screen.getByText("방금 이 값으로 확인했습니다. 값을 바꾸면 다시 누를 수 있습니다.")).toBeInTheDocument();
+    expect(screen.getByText("방금 이 값으로 확인했습니다.")).toBeInTheDocument();
     for (const [label, original, next] of [["주소", EP.base_url, "http://127.0.0.1:9/v2"], ["모델 이름", "fake-good", "fake-bad"], ["API 키", "", "k"]]) {
       const input = screen.getByLabelText(label);
       fireEvent.change(input, { target: { value: next } });
@@ -129,7 +129,6 @@ describe("StepModels", () => {
     expect(within(checked).getByText("확인 통과 9/9")).toBeInTheDocument();
     const never = screen.getByRole("button", { name: "never-checked 추가" }).closest("li") as HTMLElement;
     expect(within(never).getByText("확인 기록 없음")).toBeInTheDocument();
-    expect(screen.getByText("다른 실험에서 확인을 통과한 모델은 바로 들어오고, 아니면 확인부터 돌립니다.")).toBeInTheDocument();
   });
 
   it("long model ids keep a title with the full id", async () => {

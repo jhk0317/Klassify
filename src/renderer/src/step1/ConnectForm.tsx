@@ -69,7 +69,7 @@ export function ConnectForm({ busy, onConnect }: { busy: boolean; onConnect: (in
         <Segmented options={METHODS} value={method} onChange={pick} label={c.methodLabel} />
       </FormField>
       {isOR ? (
-        <FormField label={c.fields.url} help={c.urlHelpOR}>
+        <FormField label={c.fields.url}>
           <span className="connect-static">https://openrouter.ai/api/v1</span>
         </FormField>
       ) : (
@@ -78,7 +78,7 @@ export function ConnectForm({ busy, onConnect }: { busy: boolean; onConnect: (in
         </FormField>
       )}
       {isOR ? (
-        <FormField label={c.fields.key} help={c.keyHelpOR}>
+        <FormField label={c.fields.key}>
           <span className="connect-static">
             <span className={hasOpenRouter ? "" : "sig"}>{hasOpenRouter ? c.orKeyHas : c.orKeyNone}</span>
             <Button variant="quiet" onClick={() => navigate("#/settings")}>{c.orKeyChange}</Button>
@@ -89,14 +89,14 @@ export function ConnectForm({ busy, onConnect }: { busy: boolean; onConnect: (in
           <input className="input" id="connect-key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
         </FormField>
       )}
-      <FormField label={c.fields.model} htmlFor="connect-model" help={c.modelHelp}>
+      <FormField label={c.fields.model} htmlFor="connect-model">
         <div className="connect-row">
           <input className="input" id="connect-model" value={model} onChange={(e) => setModel(e.target.value)} />
           <Button onClick={load}>{c.loadList}</Button>
         </div>
         {models && <ModelPicker models={models} onPick={(id) => { setModel(id); setModels(null); }} />}
       </FormField>
-      <FormField label={c.fields.conditions} help={c.conditionsHelp}>
+      <FormField label={c.fields.conditions}>
         <span className="connect-static">
           {c.conditions.map((t) => <Chip key={t}>{t}</Chip>)}
         </span>

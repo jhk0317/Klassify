@@ -162,7 +162,6 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
 
   return (
     <div className="hf">
-      <p className="muted">{c.what}</p>
       {!keys.lambda && (
         <>
           <div className="panel hf-panel">
@@ -185,7 +184,7 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
               <GpuTable key={checkId} repo={result.repo} onTypes={setTypes} refresh={refresh} context={contextOk ? context : Math.min(Math.max(context || 0, minContext), maxContext)}
                 value={pick} onChange={setPick} disabled={inFlight} />
               <section className="hf-server" aria-label={l.server.title}>
-                <FormField label={l.server.parser} htmlFor="hf-parser" help={l.server.parserHelp}>
+                <FormField label={l.server.parser} htmlFor="hf-parser">
                   <select className="input" id="hf-parser" value={parser} disabled={inFlight} onChange={(e) => setParser(e.target.value)}>
                     <option value="auto">{result.parser ? l.server.auto(result.parser) : l.server.autoNone}</option>
                     <option value="none">{l.server.none}</option>
@@ -206,7 +205,6 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
                   </Button>
                 </div>
                 <p className="small strong">{chosenType ? l.launch.billLine(`${chosenType.gpus}× ${chosenType.gpu}${chosenType.gpu_memory_gb === null ? "" : ` ${chosenType.gpu_memory_gb} GB`}`, chosenType.price_cents_per_hour === null ? "-" : dollars(chosenType.price_cents_per_hour)) : l.launch.bill}</p>
-                <p className="cap">{l.launch.tunnel}</p>
               </div>
               {launchError && <p className="sig" role="alert">{launchError}</p>}
             </>

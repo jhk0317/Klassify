@@ -39,7 +39,6 @@ export function TodoPanel({ expId, models, retry }: { expId: string; models: Sco
       {human > 0 && (
         <div className="rp-st">
           <span className="rp-todo-title">{r.humanIn(human)}</span>
-          <div className="rp-st-text"><p>{r.humanDetail(human)}</p></div>
         </div>
       )}
       {errors > 0 && (

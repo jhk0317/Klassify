@@ -108,7 +108,6 @@ function Ready({ expId, card }: { expId: string; card: Scorecard }) {
         <p className="cap">{r.byTypeLead}</p>
         <div className="rp-table-wrap"><RankTable rows={tableRows(models, sort)} sort={sort} onSort={onSort} /></div>
         {unofficial > 0 && <p className="cap">{r.unofficial(unofficial)}</p>}
-        <p className="cap">{r.holdRule}</p>
       </section>
       <section className="rp-sec">
         <SectionHead label={r.probeTitle} />

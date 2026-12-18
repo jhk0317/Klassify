@@ -186,11 +186,11 @@ export function Settings() {
 
       <section>
         <SectionHead label={c.docker} />
-        <SettingRow name={c.dockerStatus} hint={c.dockerHint}>
+        <SettingRow name={c.dockerStatus}>
           {sb && <DockerState sb={sb} />}
         </SettingRow>
         {sb?.image && (
-          <SettingRow name={c.image} hint={c.imageHint}>
+          <SettingRow name={c.image}>
             <ImageState sb={sb} onMake={makeNow} onStop={stopMaking} />
           </SettingRow>
         )}
@@ -203,7 +203,7 @@ export function Settings() {
 
       <section>
         <SectionHead label={c.dataDir} />
-        <SettingRow name={c.dataDirName} hint={c.dataDirHint}>
+        <SettingRow name={c.dataDirName}>
           <span className="code">{dataDir}</span>
           <Button onClick={() => window.klass.openDataDir()}>{c.openDataDir}</Button>
         </SettingRow>
@@ -211,7 +211,6 @@ export function Settings() {
 
       <section>
         <SectionHead label={c.versions} />
-        <p className="sec-caption">{c.versionsCaption}</p>
         {health && (
           <>
             <SettingRow name={c.versionSet}>{ko.experiments.setLabel(health.set.id, health.set.version)}</SettingRow>

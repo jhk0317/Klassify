@@ -46,7 +46,6 @@ export function AgentDojoBlock({ view, on, noModel, suites, locked, onToggle, on
         </label>
         <Chip>{a.chip}</Chip>
       </div>
-      <p className="sets-sub">{a.lead}</p>
       {unavailable && (
         <p className="sets-sub sets-notice sig"><Mark state="error" />{unavailableText(view.env)}</p>
       )}
@@ -72,18 +71,15 @@ export function AgentDojoBlock({ view, on, noModel, suites, locked, onToggle, on
             <dl className="sets-facts">
               <Fact label={a.labels.judge}>
                 {a.judge}
-                <span className="cap sets-hint">{a.judgeHint}</span>
               </Fact>
               <Fact label={a.labels.conditions}>{a.conditions}</Fact>
               <Fact label={a.labels.env}>{envText(view.env)}</Fact>
             </dl>
           </div>
-          <p className="sets-sub">{a.metrics}</p>
           {excluded.map((m) => (
             <p key={m.endpoint_id} className="sets-sub">{a.excluded(m.label, a.excludedWhy[m.excluded ?? ""] ?? "")}</p>
           ))}
           {noModel && <p className="sets-sub">{a.startFail.no_model}</p>}
-          {!locked && suites.size < AD_SUITES.length && <p className="small muted sets-ad-note">{a.partialNote}</p>}
           {locked && <p className="small muted sets-ad-note">{a.locked}</p>}
         </>
       )}

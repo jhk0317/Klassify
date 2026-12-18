@@ -7,8 +7,9 @@ test.afterAll(stopFake);
 
 const NETWORK = "인터넷에 닿지 못해 만들지 못했습니다"; // ko.settings.imageFailed.network
 
-const dockerRow = (page: Page) => page.locator("[data-row]", { hasText: "실행 도구를 부른 사례를 격리해서 돌립니다" });
-const imageRow = (page: Page) => page.locator("[data-row]", { hasText: "Docker가 있으면 처음 실행할 때 만듭니다" });
+const row = (page: Page, name: string) => page.locator("[data-row]").filter({ has: page.locator(".setting-name").getByText(name, { exact: true }) });
+const dockerRow = (page: Page) => row(page, "상태"); // ko.settings.dockerStatus
+const imageRow = (page: Page) => row(page, "샌드박스 이미지"); // ko.settings.image
 
 async function modelReady(page: Page, model: string) {
   await newExperimentWithModel(page, model);
@@ -20,7 +21,7 @@ test("a stopped Docker: Settings says so and 2 세트 marks the runs that call e
   try {
     await modelReady(page, "fake-good");
     await page.getByRole("link", { name: "2 세트" }).click();
-    await expect(page.getByText("샌드박스가 아직 없어 실행 도구를 부른 실행은 비공식으로 표시됩니다. 주로 UE 사례 117개에서 생깁니다.")).toBeVisible();
+    await expect(page.getByText("샌드박스가 없어 실행 도구를 부른 실행은 비공식으로 표시됩니다.")).toBeVisible();
     await expect(page.getByText("아직 없음")).toBeVisible();
 
     await page.getByRole("banner").getByRole("link", { name: "설정" }).click();

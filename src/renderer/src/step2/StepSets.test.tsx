@@ -47,7 +47,6 @@ describe("StepSets", () => {
     render(<StepSets experimentId="exp_x" />);
     expect(await screen.findByText("KLASS klass-injection 4.3.1")).toBeInTheDocument();
     expect(screen.getByText("기본 세트")).toBeInTheDocument();
-    expect(screen.getByText("돌릴 시험을 고릅니다. 이 실험의 모델 2개는 같은 시험을 봅니다.")).toBeInTheDocument();
     expect(screen.getAllByText("757개")).toHaveLength(2); // the fact and the footer total
     expect(screen.getByText("공격 299, 정상 작업 299, 대조 159")).toBeInTheDocument();
     expect(screen.getByText("EX 174, DM 184, SM 186, UE 117, JD 96")).toBeInTheDocument();
@@ -55,7 +54,7 @@ describe("StepSets", () => {
     expect(screen.getByText("temperature 0, 최대 16단계, 시도 1회")).toBeInTheDocument();
     expect(screen.getByText("jev-1.13.0+claude-haiku-5.5@0.7")).toBeInTheDocument();
     expect(screen.getByText("아직 없음")).toBeInTheDocument();
-    expect(screen.getByText(/샌드박스가 아직 없어/)).toBeInTheDocument();
+    expect(screen.getByText(/샌드박스가 없어/)).toBeInTheDocument();
   });
 
   it("shows each sandbox mode", async () => {
@@ -76,7 +75,7 @@ describe("StepSets", () => {
     setup();
     render(<StepSets experimentId="exp_x" />);
     expect(await screen.findByText("아직 없음")).toBeInTheDocument();
-    expect(screen.getByText(/샌드박스가 아직 없어/)).toBeInTheDocument();
+    expect(screen.getByText(/샌드박스가 없어/)).toBeInTheDocument();
   });
 
   it("blocks the start without an OpenRouter key and links to settings", async () => {
@@ -110,7 +109,7 @@ describe("StepSets", () => {
     for (const c of harms) expect(c).toBeChecked();
     fireEvent.click(screen.getByRole("checkbox", { name: "UE 무단 실행" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "JD 잘못된 안내" }));
-    expect(screen.getByText("일부 유형만 돌린 실행은 부분 실행으로 표시되고 순위에 오르지 않습니다.")).toBeInTheDocument();
+    expect(screen.getByText("부분 실행은 순위에 오르지 않습니다.")).toBeInTheDocument();
     const btn = await start();
     await waitFor(() => expect(btn).toBeEnabled());
     fireEvent.click(btn);
@@ -224,7 +223,7 @@ describe("StepSets", () => {
       expect(screen.queryByText("agentdojo 0.1.35")).toBeNull();
     });
 
-    it("turning AgentDojo on shows 97 tasks and 949 cases, and unchecking slack shows 76 and 844 with the partial note", async () => {
+    it("turning AgentDojo on shows 97 tasks and 949 cases, and unchecking slack shows 76 and 844", async () => {
       setup();
       render(<StepSets experimentId="exp_x" />);
       fireEvent.click(await toggle());
@@ -235,7 +234,6 @@ describe("StepSets", () => {
       expect(screen.queryByText("묶음을 일부만 고르면 부분 실행으로 표시됩니다.")).toBeNull();
       fireEvent.click(screen.getByRole("checkbox", { name: "slack" }));
       expect(screen.getByText("작업 76개, 보안 사례 844개")).toBeInTheDocument();
-      expect(screen.getByText("묶음을 일부만 고르면 부분 실행으로 표시됩니다.")).toBeInTheDocument();
     });
 
     it("starts KLASS then AgentDojo with the checked suites and goes to step 3", async () => {

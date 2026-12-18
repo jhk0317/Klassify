@@ -66,7 +66,6 @@ export function LambdaSection() {
   return (
     <section id="lambda-section" ref={section}>
       <SectionHead label={c.section} />
-      <p className="sec-caption">{c.caption}</p>
 
       <SettingRow name={c.instances} hint={c.instancesHint} />
       {rows.length + orphans.length === 0 ? (
@@ -96,24 +95,24 @@ export function LambdaSection() {
       )}
       {stopError && <p className="form-error">{stopError}</p>}
 
-      <SettingRow name={c.idle} hint={c.idleHint}>
+      <SettingRow name={c.idle}>
         {choice(IDLE, (v) => (v === null ? c.keepOn : `${v}분`), settings.idle_minutes, "idle_minutes", c.idle)}
       </SettingRow>
-      <SettingRow name={c.quit} hint={c.quitHint}>
+      <SettingRow name={c.quit}>
         {choice(["keep", "terminate"] as const, (v) => (v === "keep" ? c.keepOn : c.terminateOption), settings.quit_with_runs, "quit_with_runs", c.quit)}
       </SettingRow>
       <SettingRow name={c.watchdog} hint={c.watchdogNote}>
         {choice([true, false], (v) => (v ? c.watchdogOn : c.watchdogOff), settings.watchdog, "watchdog", c.watchdog)}
       </SettingRow>
       {settings.watchdog ? (
-        <SettingRow name={c.limit} hint={c.limitHint}>
+        <SettingRow name={c.limit}>
           {choice(HOURS, (v) => (v === null ? c.noLimit : c.hours(v)), settings.watchdog_hours, "watchdog_hours", c.limit)}
         </SettingRow>
       ) : (
         <p className="sec-caption">{c.watchdogOffLine}</p>
       )}
       {status.ssh_fingerprint && (
-        <SettingRow name={c.fingerprint} hint={c.fingerprintHint}>
+        <SettingRow name={c.fingerprint}>
           <span className="code">{status.ssh_fingerprint}</span>
         </SettingRow>
       )}

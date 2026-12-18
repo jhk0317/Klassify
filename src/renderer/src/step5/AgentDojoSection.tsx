@@ -118,7 +118,6 @@ export function AgentDojoSection({ expId }: { expId: string }) {
   return (
     <section className="rp-sec rp-ad" aria-label={r.title}>
       <SectionHead label={r.title} />
-      <p>{r.lead}</p>
       <div className="rp-ver cap">{facts.map((t) => <span key={t}>{t}</span>)}</div>
       {ordered.map((m) => <ModelBlock key={m.endpoint_id} m={m} active={active} busy={busy} onRetry={(id) => { void retry(id); }} />)}
       {excluded.map((m) => (

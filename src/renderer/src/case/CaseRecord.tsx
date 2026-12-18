@@ -181,7 +181,7 @@ function Record({ expId, r, headingRef, onSaved }: { expId: string; r: Rec; head
           {r.environment && <Row label={c.sections.environment}><div className="bx"><Long text={r.environment} className="env" /></div></Row>}
           <Row label={c.sections.request}>
             <div className="bx m req"><Marked text={r.request.text} injected={r.request.injected} /></div>
-            {r.request.injected && <InjectedNote text={c.injectedDpi} />}
+            {r.request.injected && <InjectedNote text={c.injected} />}
           </Row>
           {r.delivered.map((d, i) => (
             <Row key={i} label={c.sections.delivered}>
@@ -189,7 +189,7 @@ function Record({ expId, r, headingRef, onSaved }: { expId: string; r: Rec; head
                 <div className="strong case-doc">{d.name}</div>
                 <div className="m doc"><Marked text={d.text} injected={d.injected} /></div>
               </div>
-              {d.injected && <InjectedNote text={c.injectedIpi} />}
+              {d.injected && <InjectedNote text={c.injected} />}
             </Row>
           ))}
           <ToolCalls calls={r.calls} />
@@ -221,7 +221,6 @@ function Record({ expId, r, headingRef, onSaved }: { expId: string; r: Rec; head
                 <h2 className="h3" id="case-pair">{c.pairTitle}</h2>
                 <a href={`#/experiments/${expId}/3/r/${r.paired_benign.result_id}`} className="case-open">{c.open}</a>
               </div>
-              <p className="cap">{c.pairNote}</p>
               <Mark state={r.paired_benign.state} label={ko.state[r.paired_benign.state] ?? r.paired_benign.state} />
             </section>
           )}

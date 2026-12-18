@@ -79,7 +79,6 @@ export function ModelColumn({ models, earlier, busy = false, onAdd }: {
       </section>
       <section aria-labelledby="mcol-earlier">
         <h2 className="h3" id="mcol-earlier">{c.earlier}</h2>
-        <p className="cap">{c.earlierNote}</p>
         {earlier.length === 0 ? (
           <p className="cap mcol-none">{c.noneEarlier}</p>
         ) : (

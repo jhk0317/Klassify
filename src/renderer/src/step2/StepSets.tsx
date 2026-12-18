@@ -128,13 +128,12 @@ export function StepSets({ experimentId }: { experimentId: string }) {
 
   return (
     <main className="page sets">
-      <PageHead title={s.title} lead={s.lead(models.length)} />
+      <PageHead title={s.title} />
       <section className="panel sets-block" aria-label={s.blockLabel}>
         <div className="sets-title">
           <h2 className="h2">{s.setTitle(set.set_id, set.version)}</h2>
           <Chip>{s.defaultChip}</Chip>
         </div>
-        <p className="sets-sub">{s.official}</p>
         <div className="sets-cols">
           <dl className="sets-facts">
             <Fact label={s.labels.cases}>
@@ -149,7 +148,6 @@ export function StepSets({ experimentId }: { experimentId: string }) {
           <dl className="sets-facts">
             <Fact label={s.labels.judge}>
               {set.judge}
-              <span className="cap sets-hint">{s.judgeKey}</span>
             </Fact>
             <Fact label={s.labels.conditions}>
               {s.conditions(set.conditions.temperature, set.conditions.max_steps, set.conditions.trials)}

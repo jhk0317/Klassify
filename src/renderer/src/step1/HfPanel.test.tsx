@@ -449,15 +449,15 @@ describe("HfPanel", () => {
     expect(screen.getByRole("button", { name: "띄우고 확인" })).toBeEnabled();
   });
 
-  it("each step says what it does, and a long step shows minutes and seconds", async () => {
+  it("each step shows its name, and a long step shows minutes and seconds", async () => {
     const s = steps("done", "done", "run");
     s[0] = { ...s[0], seconds: 70 };
     setup({ start: { endpoint: ENDPOINT, serving: serving({ steps: s }) } });
     render(<HfPanel onProbe={vi.fn()} />);
     await launch();
-    expect(await screen.findByText("앱이 만든 SSH 키를 Lambda에 등록하고 인스턴스를 만듭니다.")).toBeInTheDocument();
+    expect(await screen.findByText("인스턴스 만들기")).toBeInTheDocument();
     expect(screen.getByText("1분 10초")).toBeInTheDocument();
-    expect(screen.getByText("다 받으면 인스턴스에서 Hugging Face 토큰을 지웁니다.")).toBeInTheDocument();
+    expect(screen.getByText("가중치 내려받기")).toBeInTheDocument();
   });
 
   it("without a Lambda key it shows the key row and the way to Settings", async () => {

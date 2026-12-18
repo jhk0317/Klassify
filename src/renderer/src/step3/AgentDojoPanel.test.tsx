@@ -52,7 +52,7 @@ describe("AgentDojoPanel", () => {
     expect(screen.getByText("12/600")).toBeInTheDocument();
     expect(screen.getByText("1")).toBeInTheDocument();
     expect(screen.getByText("실행 중")).toBeInTheDocument();
-    expect(screen.getByText("AgentDojo를 돌리고 있습니다. 모델과 묶음마다 러너 하나가 돕니다.")).toBeInTheDocument();
+    expect(screen.getByText("AgentDojo를 돌리고 있습니다.")).toBeInTheDocument();
   });
 
   it("waiting for the environment shows the install step and packages", async () => {

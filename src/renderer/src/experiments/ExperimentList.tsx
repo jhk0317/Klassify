@@ -47,14 +47,13 @@ export function ExperimentList() {
 
   return (
     <main className="page">
-      <PageHead title={c.title} lead={empty ? undefined : c.lead} actions={empty || creating ? undefined : newButton} />
+      <PageHead title={c.title} actions={empty || creating ? undefined : newButton} />
       <LambdaNotices />
       {form}
       {empty ? (
         <section className="panel exp-empty" aria-labelledby="exp-empty-h">
           <h2 id="exp-empty-h" className="h2">{c.emptyTitle}</h2>
           <p className="lead">{c.emptyBody}</p>
-          <p className="cap">{c.emptySteps}</p>
           {!creating && <div className="exp-empty-actions">{newButton}</div>}
         </section>
       ) : (

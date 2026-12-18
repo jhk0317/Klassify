@@ -127,7 +127,7 @@ export function StepReview({ expId, reportReady = false, onChange }: { expId: st
 
   return (
     <main className="page rv">
-      <PageHead title={r.title} lead={r.lead} />
+      <PageHead title={r.title} />
       <div className="rv-cols">
         <aside className="rv-list" aria-label={r.listLabel}>
           <div className="rv-sum">

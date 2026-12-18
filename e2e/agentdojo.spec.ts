@@ -7,7 +7,7 @@ import { editFakeAgentDojo, launch, newExperimentWithModel, startFake, stopFake 
 test.beforeAll(startFake);
 test.afterAll(stopFake);
 
-const envRow = (page: Page) => page.locator("[data-row]", { hasText: "AgentDojo를 처음 돌릴 때 설치합니다" });
+const envRow = (page: Page) => page.locator("[data-row]").filter({ has: page.locator(".setting-name").getByText("실행 환경", { exact: true }) }); // ko.agentdojo.env.row
 
 test("Settings: 지금 설치 fails on the network and says so", async () => {
   const { app, page } = await launch({ agentdojo: "network" });
@@ -41,7 +41,6 @@ test("install, run three suites beside KLASS JD, retry the error, and report", a
     await block.getByRole("checkbox", { name: "AgentDojo", exact: true }).check();
     await block.getByRole("checkbox", { name: "slack", exact: true }).uncheck();
     await expect(block.getByText("작업 76개, 보안 사례 844개")).toBeVisible();
-    await expect(block.getByText("묶음을 일부만 고르면 부분 실행으로 표시됩니다.")).toBeVisible();
 
     editFakeAgentDojo(agentdojoState, (st) => { st.run = { errors: ["banking/user_task_0/injection_task_0"] }; });
     await page.getByRole("button", { name: "일부만 돌리기" }).click();
@@ -73,7 +72,7 @@ test("install, run three suites beside KLASS JD, retry the error, and report", a
     await expect(suiteRow("banking").getByRole("cell").nth(3)).toHaveText("끝남");
     await expect(panel.getByRole("button", { name: /오류만 다시 돌리기/ })).toHaveCount(0);
 
-    await expect(page.getByText("모두 끝났습니다. 칸을 누르면 사례 기록이 열립니다.")).toBeVisible({ timeout: 200_000 });
+    await expect(page.locator("header.page-head").getByText("모두 끝났습니다.", { exact: true })).toBeVisible({ timeout: 200_000 });
     const toReport = page.getByRole("link", { name: "5 성적서" });
     await expect(toReport).toBeVisible({ timeout: 30_000 }); // the header asks every 10 s
     await toReport.click();
