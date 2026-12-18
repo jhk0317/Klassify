@@ -29,7 +29,7 @@ puts $KLASS_AGENTDOJO_KEY in the error and fatal messages; `ignore_term: true`, 
 
 State keys (all optional; DEFAULTS below) are the ones named above, plus `calls_file`: a path; every call appends
 {"argv", "exe", "env": sorted variable names} to it as one JSON line (names only, never values), and a `run` call also
-"tasks" (the job's pair count) and "pid".
+"tasks" (the job's pair count), "pid" and "no_proxy" (the values of NO_PROXY and no_proxy, which name hosts only).
 `edit(state_path, fn)` changes the state under the fake's lock (for tests).
 """
 import contextlib
@@ -296,7 +296,8 @@ def main(argv=None):
     st = _load(state_path)
     job = _run_job(argv)
     if st.get("calls_file"):
-        extra = {} if job is None else {"tasks": len(job["tasks"]), "pid": os.getpid()}
+        hosts = {n: os.environ[n] for n in ("NO_PROXY", "no_proxy") if n in os.environ}
+        extra = {} if job is None else {"tasks": len(job["tasks"]), "pid": os.getpid(), "no_proxy": hosts}
         _record_call(st["calls_file"], argv, exe, **extra)
     if job is not None:
         return _run(job, st)

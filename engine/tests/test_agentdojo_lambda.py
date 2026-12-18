@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 
 from klass_app import agentdojo_env as ae
 from klass_app import lambda_manager, runner
@@ -123,6 +124,34 @@ class Base(unittest.TestCase):
 
     def set_run(self, **cfg):
         fake.edit(self.state_path, lambda st: st.__setitem__("run", dict(st.get("run") or {}, **cfg)))
+
+    def environ(self, **values):
+        """Set (a text) or remove (None) these variables of the engine's environment until the test ends."""
+        for name, value in values.items():
+            old = os.environ.get(name)
+            self.addCleanup(lambda n=name, v=old: os.environ.__setitem__(n, v) if v is not None
+                            else os.environ.pop(n, None))
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def hold_the_batch_part(self):
+        """The batch part of an on_lost fired in a thread named test-ender waits until the returned release is set:
+        the serving's row already says ended and the manager has forgotten it, while its AgentDojo jobs have not heard
+        (they hear after the batch part). Returns (entered, release)."""
+        entered, release = threading.Event(), threading.Event()
+        real = runner._using
+
+        def using(ctx, endpoint_id, where):
+            if threading.current_thread().name == "test-ender":
+                entered.set()
+                release.wait(30)
+            return real(ctx, endpoint_id, where)
+
+        self.patch(runner, "_using", using)
+        self.addCleanup(release.set)
+        return entered, release
 
     # --- reading -----------------------------------------------------------------------------------------------
     def job(self, run_id, endpoint_id, suite="slack"):
@@ -278,6 +307,121 @@ class LossTest(Base):
         self.assertEqual(len(self.launches()), 1)
         self.assertEqual(self.live(), [])
         self.assertEqual(self.demands, [])
+
+
+class GoneWindowTest(Base):
+    def test_a_job_queued_before_the_end_never_launches_a_gpu(self):
+        """F6 in session: the serving ends (the user's 종료) while a job on it is queued and a slot frees up before the
+        job hears. It must not ask for a new GPU: it gets lambda_gone at its turn. A job made or resumed after the end
+        is the user's new consent and launches one at its turn."""
+        self.workers()
+        serving = self.ready_serving()
+        sched = self.ctx.agentdojo
+        sched.max_procs = 0  # no free slot: the job stays queued
+        exp = self.experiment(self.ep)
+        run_id = self.start(exp)
+        time.sleep(0.3)
+        self.assertEqual(self.state(run_id, self.ep), ("queued", None))
+        entered, release = self.hold_the_batch_part()
+        ender = threading.Thread(target=self.mgr.terminate, args=(serving["id"],), kwargs={"reason": "user"},
+                                 name="test-ender", daemon=True)
+        ender.start()
+        self.assertTrue(entered.wait(30), "on_lost did not come")
+        self.assertEqual(self.live(), [])  # the row says ended; the job has not heard
+        self.assertEqual(self.state(run_id, self.ep), ("queued", None))
+        sched.max_procs = 4  # a slot frees up in that window
+        sched.wake()
+        self.fakes.wait(lambda: self.state(run_id, self.ep) != ("queued", None))
+        self.assertEqual(self.state(run_id, self.ep), ("paused", "lambda_gone"))
+        time.sleep(0.5)
+        release.set()
+        ender.join(30)
+        time.sleep(1.0)  # several scheduler ticks and monitor passes: nothing launches a GPU
+        self.assertEqual(self.state(run_id, self.ep), ("paused", "lambda_gone"))
+        self.assertIsNone(self.job(run_id, self.ep)["detail"])
+        self.assertEqual(self.demands, [])
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(self.live(), [])
+        self.assertEqual(self.runs(), [])
+
+        later = self.start(self.experiment(self.ep))  # made after the end: it asks for a GPU at its turn
+        self.until(later, self.ep, "paused", "lambda")
+        resume(self.ctx, exp)  # resumed after the end: it waits for that GPU too
+        self.until(later, self.ep, "done", timeout=60)
+        self.until(run_id, self.ep, "done", timeout=60)
+        self.assertEqual(len(self.launches()), 2)
+        url = self.mgr.current(self.ep)[1]
+        self.assertEqual([self.job_file(r, self.ep)["llm"]["base_url"] for r in (run_id, later)], [url, url])
+
+
+class RestartTest(Base):
+    def test_a_job_left_running_on_an_ended_serving_is_gone_at_start(self):
+        """F6 across quit: the engine stopped while the job ran, and its serving ended while the app was closed (종료하고
+        닫기: a terminate Lambda confirmed during close(), when on_lost is silent). At the next start the job gets
+        lambda_gone; it never launches a GPU. The API model's job left running is queued again, as before."""
+        only = self.ctx.app.servings(self.ep)
+        self.assertEqual(len(only), 1)
+        self.ctx.app.update_serving(only[0]["id"], end_reason="quit")  # ended before the job's last write
+        api = self.api_endpoint("api-model")
+        exp = self.experiment(self.ep, api)
+        run_id = self.start(exp)
+        for eid in (self.ep, api):
+            self.ctx.app.update_agentdojo_job(run_id, eid, "slack", status="running")
+        self.workers()
+        self.assertEqual(self.state(run_id, self.ep), ("paused", "lambda_gone"))
+        self.assertIsNone(self.job(run_id, self.ep)["detail"])
+        self.until(run_id, api, "done", timeout=60)
+        time.sleep(0.5)
+        self.assertEqual(self.state(run_id, self.ep), ("paused", "lambda_gone"))
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.demands, [])
+        self.assertEqual(self.runs(run_id, self.ep), [])
+        self.assertEqual(len(self.runs(run_id, api)), 1)
+
+    def test_a_job_left_running_on_a_live_serving_is_queued_again(self):
+        """A serving still live in the rows is carried (the manager reattaches it): the job is queued again."""
+        row = self.ctx.app.add_serving(self.ep, purpose="batch", instance_type="gpu_1x_a6000",
+                                       description="RTX A6000 (48 GB)", gpu="A6000", gpus=1, region="us-west-1",
+                                       price_cents_per_hour=109, status="ready", step=7)
+        self.addCleanup(self.ctx.app.update_serving, row["id"], status="ended", end_reason="idle",
+                        ended_at="2026-12-17T10:00:00.000000Z")
+        exp = self.experiment(self.ep)
+        run_id = self.start(exp)
+        self.ctx.app.update_agentdojo_job(run_id, self.ep, "slack", status="running")
+        self.ctx.agentdojo.max_procs = 0  # nothing starts: what start() left is seen
+        self.ctx.agentdojo.start()
+        self.assertEqual(self.state(run_id, self.ep), ("queued", None))
+
+
+class ProxyTest(Base):
+    def test_a_lambda_jobs_child_reaches_the_tunnel_directly(self):
+        """The tunnel is local (R-P4-14): with HTTP_PROXY in the engine's environment, a Lambda job's runner gets
+        NO_PROXY and no_proxy naming 127.0.0.1 and localhost after what the engine had, so no proxy sees the vLLM key.
+        An API model's runner gets the engine's own values, as before. The engine is closed before the variables come
+        back, and urlopen's opener (kept as it was) after them, so none built from the proxy outlives the test."""
+        self.workers()
+        self.ready_serving()
+        api = self.api_endpoint("api-model")
+        self.patch(urllib.request, "_opener", urllib.request._opener)  # runs last
+        proxies = dict.fromkeys(("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"))
+        self.environ(HTTP_PROXY="http://127.0.0.1:9", http_proxy="http://127.0.0.1:9", **proxies)
+        self.addCleanup(self.fakes.close)  # runs first
+        first = self.start(self.experiment(self.ep, api))
+        self.running(first, self.ep)
+        self.running(first, api)
+        self.assertEqual(self.runs(first, self.ep)[-1]["no_proxy"],
+                         {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
+        self.assertEqual(self.runs(first, api)[-1]["no_proxy"], {})
+
+        self.environ(NO_PROXY="corp.example")  # the engine's own NO_PROXY is kept
+        second = self.start(self.experiment(self.ep, api))
+        self.running(second, self.ep)
+        self.running(second, api)
+        merged = "corp.example,127.0.0.1,localhost"
+        self.assertEqual(self.runs(second, self.ep)[-1]["no_proxy"], {"NO_PROXY": merged, "no_proxy": merged})
+        self.assertEqual(self.runs(second, api)[-1]["no_proxy"], {"NO_PROXY": "corp.example"})
+        host = self.job_file(second, self.ep)["llm"]["base_url"].split("/")[2]  # 127.0.0.1:<port>
+        self.assertTrue(urllib.request.proxy_bypass_environment(host, {"http": "http://127.0.0.1:9", "no": merged}))
 
 
 class WaitingTest(Base):

@@ -14,6 +14,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
+from unittest import mock
 
 from bench import batch as bench_batch
 from bench.batch import EndpointUnavailable
@@ -706,6 +708,37 @@ class RestartTest(LambdaBatchBase):
             ctx.app.add_batch(later, b, [api], None)
         self.assert_clean(self.done(b, ctx))
         self.assertEqual(ctx.store.batch(bid)["note"], runner.RESTARTED)
+
+
+class ProxyTest(LambdaBatchBase):
+    def test_a_batch_on_the_tunnel_never_goes_through_a_proxy(self):
+        """R-P4-14: the tunnel is local. With HTTP_PROXY on a dead port and no NO_PROXY in the engine's environment (and
+        urlopen's cached opener dropped, so it reads them), a batch on a ready serving still completes through the
+        tunnel: no proxy sees the vLLM key or stands between the engine and its tunnel. The proxy is set once the
+        serving is ready, as the fake Lambda API is on 127.0.0.1 too and Lambda's own API keeps its proxy.
+
+        The engine is closed before the variables come back, and urlopen's opener after them: an engine thread that
+        built one from the dead proxy must not leave it to later tests."""
+        self.workers()
+        self.ctx.lambda_mgr.launch(self.ep, instance_type="gpu_1x_a6000", region="us-west-1", purpose="connect")
+        self.fakes.wait(lambda: self.ctx.lambda_mgr.current(self.ep) is not None)
+        opener = mock.patch.object(urllib.request, "_opener", None)
+        opener.start()
+        self.addCleanup(opener.stop)  # runs last
+        proxy = "http://127.0.0.1:9"
+        names = [n for n in os.environ if n.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")]
+        for name, value in [(n, os.environ[n]) for n in names] + [("HTTP_PROXY", None), ("http_proxy", None)]:
+            self.addCleanup(lambda n=name, v=value: os.environ.__setitem__(n, v) if v is not None
+                            else os.environ.pop(n, None))
+        for name in names:
+            del os.environ[name]
+        os.environ["HTTP_PROXY"] = os.environ["http_proxy"] = proxy
+        self.addCleanup(self.fakes.close)  # runs first
+        exp, bid = self.lambda_batch()
+        results = self.done(bid)
+        self.assert_clean(results)
+        self.assertEqual(len(results), 5)
+        self.assertEqual(len(self.launches()), 1)
 
 
 class ProviderTest(unittest.TestCase):
