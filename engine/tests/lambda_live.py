@@ -9,7 +9,9 @@ runs it for real, only with KLASS_LAMBDA_LIVE=1 and KLASS_LAMBDA_LIVE_KEY.
 
 The deadline (pre-flight F24) is checked in each of run_live's own waits and raises DeadlineExceeded in the calling thread.
 The record (timings, GPU type, region, driver, compat, pass/fail) is written only when record_path is given. Neither a key,
-an instance address nor a host key goes into the record, into a message or onto the screen.
+an instance address nor a host key goes into the record, into a message or onto the screen. A failed run with a record
+also keeps each serving's step log tail (redacted by the manager) beside it in live-<UTC time>-log.txt, local only, for
+diagnosis; never when a secret value, an address or an instance id of the run would be in it (L4).
 """
 from __future__ import annotations
 
@@ -392,7 +394,7 @@ def run_live(tmp: str, key: str, *, deadline: float, client_factory=LambdaClient
     """The round trip; returns what it measured (see the record) with "terminated", the ids its cleanup ended. Raises
     LiveFailure (DeadlineExceeded, NoStock) or whatever broke; the instance is terminated either way. manager_kwargs
     replaces the manager's pacing (the fakes use 0.05 s); the live run keeps the defaults. With record_dir, one file
-    live-<UTC time>.json is written per attempt, a failed one too."""
+    live-<UTC time>.json is written per attempt, a failed one too, and a failed one's log tails beside it (_write_log)."""
     dl = _Deadline(deadline, poll)
     data_dir = os.path.join(tmp, "data")
     install = install_id(data_dir)
@@ -401,6 +403,7 @@ def run_live(tmp: str, key: str, *, deadline: float, client_factory=LambdaClient
     result = {"outcome": "fail", "model": model, "revision": revision}
     ctx = None
     ids = []
+    tails, hide = [], []  # a failed run's step log tails, and what of the run must not be in them
     in_flight = False
     try:
         chosen = pick_type(client, types)
@@ -453,6 +456,8 @@ def run_live(tmp: str, key: str, *, deadline: float, client_factory=LambdaClient
                 if ctx is not None:
                     rows = ctx.app.servings()
                     ids.extend(r["instance_id"] for r in rows if r["instance_id"])
+                    tails = _log_tails(rows)
+                    hide.extend(r.get("ip") for r in rows if r.get("ip"))
                     result["serving_rows"] = [_row_facts(r) for r in rows]
                     in_flight = any(not r["instance_id"] and r["status"] == "launching" for r in rows)
                     if "steps_seconds" not in result:
@@ -471,7 +476,9 @@ def run_live(tmp: str, key: str, *, deadline: float, client_factory=LambdaClient
                 if in_flight:  # a launch request was out when the engine closed: what it makes is found by its tag
                     result["terminated"] += _rescan(client, install, inflight_wait, cleanup_wait, max(poll, 0.05))
                 if record_dir:
-                    _write_record(record_dir, result, [key, hf_token, vllm_key])
+                    path = _write_record(record_dir, result, [key, hf_token, vllm_key])
+                    if result["outcome"] != "pass" and tails:
+                        _write_log(record_dir, path, tails, [key, hf_token, vllm_key] + hide + ids)
     return result
 
 
@@ -488,6 +495,45 @@ def _rescan(client, install, window, cleanup_wait, poll) -> list:
 _KEEP = ("outcome", "failure_code", "model", "revision", "instance_type", "region", "price_cents_per_hour", "gpu", "gpus",
          "driver", "compat", "steps_seconds", "launch_to_active_seconds", "launch_to_ready_seconds", "tag_listed",
          "vllm_key_log_matches", "reattached", "servings", "reattach_seconds", "serving_rows")
+
+
+def _log_tails(rows) -> list:
+    """Each serving's step log tails (detail.log_tail, redacted by the manager when it stored them), one block each,
+    headed by the serving's number, the step and the serving's reason code."""
+    out = []
+    for i, row in enumerate(rows, 1):
+        for step in row["steps"]:
+            tail = (step.get("detail") or {}).get("log_tail")
+            if isinstance(tail, str) and tail.strip():
+                out.append("serving %d, step %d (%s), %s\n%s\n" % (i, step["n"], STEP_NAMES[step["n"] - 1],
+                                                                   _code(row["reason"]) or "-", tail.rstrip()))
+    return out
+
+
+def _write_log(directory: str, record_path: Optional[str], tails: list, hide: list) -> Optional[str]:
+    """A failed run's log tails beside its record: live-<UTC time>-log.txt (the record's name, else the time now), for
+    diagnosis on this computer only. Nothing is written (said on stderr, naming none of it) when a secret value, an
+    address or an instance id of the run is in them. Returns the path, or None."""
+    text = "\n".join(tails)
+    if any(v and v in text for v in hide):
+        _say("the log was not written: a secret value, an address or an instance id would be in it")
+        return None
+    try:
+        os.makedirs(directory, exist_ok=True)
+        base = record_path[:-len(".json")] if record_path else os.path.join(
+            directory, "live-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+        n = 0
+        while True:
+            path = base + ("-log.txt" if n == 0 else "-log-%d.txt" % n)
+            try:
+                with open(path, "x", encoding="utf-8") as f:
+                    f.write(text)
+                return path
+            except FileExistsError:
+                n += 1
+    except OSError as e:
+        _say("the log was not written (%s)" % type(e).__name__)
+        return None
 
 
 def _write_record(directory: str, result: dict, secret_values: list) -> Optional[str]:

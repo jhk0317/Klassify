@@ -10,6 +10,7 @@ import json
 import os
 import signal
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -110,7 +111,7 @@ class RunLiveMoreTest(CleanupBase):
         record_dir = os.path.join(self.tmp, "record")
         with self.assertRaises(lambda_live.LiveFailure):
             self.run_live(record_dir=record_dir)
-        files = os.listdir(record_dir)
+        files = [f for f in os.listdir(record_dir) if f.endswith(".json")]  # the log tail is beside it (L4)
         self.assertEqual(len(files), 1)
         with open(os.path.join(record_dir, files[0]), encoding="utf-8") as f:
             text = f.read()
@@ -287,6 +288,68 @@ class PickTypeTest(unittest.TestCase):
     def test_no_priced_type_with_stock_is_no_stock(self):
         with self.assertRaises(lambda_live.NoStock):
             lambda_live.pick_type(self.Client([self.t("gpu_1x_a6000", None), self.t("gpu_1x_a10", 129, ())]))
+
+
+class LogTailTest(CleanupBase):
+    """L4: a failed run keeps each serving's step log tail (redacted by the manager) in live-<UTC>-log.txt beside its
+    record, for diagnosis, local only; never when a secret value, an address or an instance id of the run is in it."""
+    TRACEBACK = "Traceback (most recent call last):\nRuntimeError: CUDA driver version is insufficient for CUDA runtime version"
+
+    def failed_run(self, log_for):
+        """A run whose step 6 fails; the container's log is log_for(instance id, address), set as soon as the instance
+        is made (long before step 6). Returns (record dir, its files, stderr, instance id, address)."""
+        self.fakes.set_step("vllm_start", code=1, err="boom")  # step 6 of 7 fails
+        made = {}
+
+        def set_log():
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                for iid, inst in self.fakes.instances().items():
+                    made.update(iid=iid, ip=inst["ip"])
+                    self.fakes.set_step("vllm_log", out=log_for(iid, inst["ip"]))
+                    return
+                time.sleep(0.01)
+
+        setter = threading.Thread(target=set_log, daemon=True)
+        setter.start()
+        record_dir = os.path.join(self.tmp, "record")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(lambda_live.LiveFailure):
+            self.run_live(record_dir=record_dir)
+        setter.join(30)
+        self.assertEqual(len(self.fakes.step_calls("vllm_log")), 1)
+        self.assertEqual(self.fakes.instances(), {})
+        return record_dir, sorted(os.listdir(record_dir)), err.getvalue(), made["iid"], made["ip"]
+
+    def test_a_failed_run_keeps_its_redacted_log_tail_beside_the_record(self):
+        record_dir, files, _, iid, ip = self.failed_run(
+            lambda iid, ip: "%s\nwith key %s on %s\n" % (self.TRACEBACK, LAMBDA_KEY, ip))  # the manager hides both
+        record = [f for f in files if f.endswith(".json")]
+        self.assertEqual(len(record), 1)
+        self.assertEqual(files, sorted(record + [record[0][:-len(".json")] + "-log.txt"]))
+        with open(os.path.join(record_dir, record[0][:-len(".json")] + "-log.txt"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("step 6 (vllm), vllm_failed", text)
+        self.assertIn("CUDA driver version is insufficient", text)
+        for bad in (LAMBDA_KEY, HF_TOKEN, VLLM_KEY, ip, "203.0.113.", iid, "fake-instance"):
+            self.assertNotIn(bad, text)
+        with open(os.path.join(record_dir, record[0]), encoding="utf-8") as f:
+            self.assertNotIn("CUDA driver", f.read())  # the record itself stays codes and numbers
+
+    def test_a_log_tail_naming_the_instance_is_not_written(self):
+        record_dir, files, err, iid, _ = self.failed_run(
+            lambda iid, ip: "%s on %s\n" % (self.TRACEBACK, iid))  # an id the manager does not hide
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].endswith(".json"))
+        self.assertIn("the log was not written", err)
+        self.assertNotIn(iid, err)
+
+    def test_a_passing_run_writes_no_log(self):
+        record_dir = os.path.join(self.tmp, "record")
+        self.run_live(record_dir=record_dir)
+        files = os.listdir(record_dir)
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].endswith(".json"))
 
 
 class RecordTest(unittest.TestCase):
