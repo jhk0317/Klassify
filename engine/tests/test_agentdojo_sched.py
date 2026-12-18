@@ -25,6 +25,7 @@ from klass_app.agentdojo_sched import AgentDojoScheduler
 from klass_app.appstore import AppStore
 from klass_app.secrets import Secrets
 from tests import fake_agentdojo_python as fake
+from tests import agentdojo_platform
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNNER = os.path.join(ENGINE, "agentdojo_runner", "runner.py")
@@ -568,6 +569,14 @@ class RedactTest(unittest.TestCase):
                     self.assertNotIn(shaped, got)
         self.assertEqual(sched.redact("Authorization: Bearer %s." % KEY, KEY), "Authorization: Bearer [key].")
         self.assertEqual(len(sched.redact("x" * 1000, None)), 300)
+
+
+def setUpModule():
+    agentdojo_platform.start()
+
+
+def tearDownModule():
+    agentdojo_platform.stop()
 
 
 if __name__ == "__main__":

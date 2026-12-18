@@ -28,6 +28,7 @@ from klass_app.secrets import Secrets
 from klass_app.server import build_context
 from tests import fake_agentdojo_python as fake
 from tests.helpers import Engine, data_dir_with_seed, seed_path
+from tests import agentdojo_platform
 
 KEY = "fake-agentdojo-key-0001"
 ALL = list(ae.SUITES)
@@ -646,6 +647,14 @@ class WiringTest(HttpBase):
         self.assertFalse(os.path.exists(os.path.join(eng.data_dir, "agentdojo", "env-0.1.35")))
         with open(os.path.join(eng.data_dir, "agentdojo", "state.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["reason"], "cancelled")
+
+
+def setUpModule():
+    agentdojo_platform.start()
+
+
+def tearDownModule():
+    agentdojo_platform.stop()
 
 
 if __name__ == "__main__":

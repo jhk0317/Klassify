@@ -17,6 +17,7 @@ from unittest import mock
 
 from klass_app import agentdojo_env as ae
 from tests import fake_agentdojo_python as fake
+from tests import agentdojo_platform
 
 GUARD = "/nonexistent/klassify-tests-python"
 LIVE = os.environ.get("KLASS_AGENTDOJO_LIVE") == "1"
@@ -467,6 +468,14 @@ class HelpersTest(Base):
                          ("0.1.35", "v1.2.2", "important_instructions", ("venv", "pip", "check")))
         self.assertEqual(ae.RUNNER_PATH, os.path.join(os.path.dirname(ae.LOCK_PATH), "runner.py"))
         self.assertEqual(os.path.basename(os.path.dirname(ae.RUNNER_PATH)), "agentdojo_runner")
+
+
+def setUpModule():
+    agentdojo_platform.start()
+
+
+def tearDownModule():
+    agentdojo_platform.stop()
 
 
 if __name__ == "__main__":
