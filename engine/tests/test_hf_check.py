@@ -191,12 +191,48 @@ class CheckTest(unittest.TestCase):
         self.assertIsNone(r["max_context"])
         self.assertEqual(r["blocks"], ["no_max_context"])
 
-    def test_max_context_key_order(self):
-        for key in ("n_positions", "max_seq_len", "seq_length", "model_max_length", "max_sequence_length", "max_seq_length", "seq_len"):
+    def test_max_context_reads_every_key(self):
+        for key in ("n_positions", "max_seq_len", "seq_length", "model_max_length", "max_sequence_length", "max_seq_length",
+                    "seq_len", "max_target_positions"):
             self.assertEqual(hf_check.max_context_of({key: 4096}), 4096, key)
-        self.assertEqual(hf_check.max_context_of({"seq_len": 1, "n_positions": 2, "max_position_embeddings": 3}), 3)
-        self.assertEqual(hf_check.max_context_of({"text_config": {"n_positions": 5}, "max_position_embeddings": 9}), 5)
         self.assertIsNone(hf_check.max_context_of({}))
+
+    def test_max_context_is_the_smallest_key(self):  # R-P4-18a: vLLM derives the smallest, whatever the order
+        self.assertEqual(hf_check.max_context_of({"seq_len": 1, "n_positions": 2, "max_position_embeddings": 3}), 1)
+        self.assertEqual(hf_check.max_context_of({"max_position_embeddings": 131072, "max_target_positions": 4096}), 4096)
+        self.assertEqual(hf_check.max_context_of({"max_position_embeddings": 4096, "model_max_length": 1000000}), 4096)
+
+    def test_max_context_reads_text_config_when_there_is_one(self):  # vLLM's hf_text_config
+        self.assertEqual(hf_check.max_context_of({"text_config": {"n_positions": 5}, "max_position_embeddings": 9}), 5)
+        self.assertEqual(hf_check.max_context_of({"text_config": {"n_positions": 9}, "max_position_embeddings": 5}), 9)
+        self.assertIsNone(hf_check.max_context_of({"text_config": {}, "max_position_embeddings": 9}))
+        self.assertEqual(hf_check.max_context_of({"text_config": None, "max_position_embeddings": 9}), 9)
+
+    def test_max_context_keeps_only_positive_whole_numbers(self):
+        self.assertIsNone(hf_check.max_context_of({"max_position_embeddings": "4096"}))
+        self.assertIsNone(hf_check.max_context_of({"max_position_embeddings": True}))
+        self.assertIsNone(hf_check.max_context_of({"max_position_embeddings": 0}))
+        self.assertIsNone(hf_check.max_context_of({"max_position_embeddings": -1}))
+        self.assertIsNone(hf_check.max_context_of({"max_position_embeddings": 4096.5}))
+        self.assertIsNone(hf_check.max_context_of({"max_position_embeddings": float("inf")}))
+        self.assertIsNone(hf_check.max_context_of({"max_position_embeddings": [4096]}))
+        self.assertEqual(hf_check.max_context_of({"max_position_embeddings": 4096.0}), 4096)
+        self.assertIsInstance(hf_check.max_context_of({"max_position_embeddings": 4096.0}), int)
+        self.assertEqual(hf_check.max_context_of({"max_position_embeddings": "1", "seq_length": True, "n_positions": 2048}),
+                         2048)
+        self.assertEqual(hf_check.max_context_of({"rope_scaling": {"factor": 4.0}, "max_position_embeddings": 8192}), 8192)
+
+    def test_an_odd_max_context_never_breaks_the_check(self):
+        r = check("test/string-context", None, min_context=1000)
+        self.assertIsNone(r["max_context"])
+        self.assertEqual(r["blocks"], ["no_max_context"])
+        r = check("test/float-context", None, min_context=1000)
+        self.assertEqual(r["max_context"], 8192)
+        self.assertIsInstance(r["max_context"], int)
+        self.assertEqual(r["blocks"], [])
+        r = check("test/two-lengths", None, min_context=1000)
+        self.assertEqual(r["max_context"], 4096)
+        self.assertEqual(r["blocks"], [])
 
     def test_no_config_is_a_block_not_an_error(self):
         r = check("test/adapter-only", None, min_context=1000)

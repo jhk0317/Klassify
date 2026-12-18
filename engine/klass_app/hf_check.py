@@ -147,13 +147,29 @@ def _first(config: dict, *keys):
     return None
 
 
-# vLLM's own order of keys for a model's maximum length (R-P4-18).
+# The keys vLLM reads a model's maximum length from (R-P4-18); with max_target_positions, it takes the smallest.
 MAX_CONTEXT_KEYS = ("max_position_embeddings", "n_positions", "max_seq_len", "seq_length", "model_max_length",
                     "max_sequence_length", "max_seq_length", "seq_len")
 
 
-def max_context_of(config: dict):
-    return _first(config, *MAX_CONTEXT_KEYS)
+def _length(value) -> Optional[int]:
+    """A positive whole number of tokens (an int, or a float with no fraction); None for anything else."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if isinstance(value, int) and value > 0 else None
+
+
+def max_context_of(config: dict) -> Optional[int]:
+    """The longest context vLLM derives for the model (R-P4-18a): the smallest positive whole number among
+    MAX_CONTEXT_KEYS and max_target_positions, read from text_config when the config has one (vLLM's hf_text_config),
+    else from the top level. rope_scaling is not applied. None when no key holds such a number."""
+    text = config.get("text_config")
+    source = text if isinstance(text, dict) else config
+    lengths = [_length(source.get(k)) for k in MAX_CONTEXT_KEYS + ("max_target_positions",)]
+    lengths = [n for n in lengths if n is not None]
+    return min(lengths) if lengths else None
 
 
 def check(repo: str, token: Optional[str], *, min_context: int) -> dict:
