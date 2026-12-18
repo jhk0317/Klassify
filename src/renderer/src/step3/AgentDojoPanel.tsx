@@ -35,11 +35,12 @@ function EnvLine({ env, busy, onInstall }: { env: AdEnv; busy: boolean; onInstal
   );
 }
 
-function noteOf(note: string | null, detail: string | null): string | null {
+/** A job's note: its words, and whether a person must act on it (the signal colour). `lambda` only waits for the GPU server. */
+function noteOf(note: string | null, detail: string | null): { text: string; sig: boolean } | null {
   if (!note) return null;
-  if (note === "setup") return r.notes.setup(detail ?? "");
+  if (note === "setup") return { text: r.notes.setup(detail ?? ""), sig: true };
   const t = (r.notes as Record<string, unknown>)[note];
-  return typeof t === "string" ? t : null;
+  return typeof t === "string" ? { text: t, sig: note !== "lambda" } : null;
 }
 
 function ModelRows({ m }: { m: AdModel }) {
@@ -81,8 +82,8 @@ export function AgentDojoPanel({ expId }: { expId: string }) {
   const active = run.status === "running" || run.status === "waiting_env";
   const resumable = !active && suites.some(({ s }) => s.status === "paused" || s.status === "failed");
   const errors = ordered.reduce((n, m) => n + m.errors, 0);
-  const notes = suites.map(({ m, s }) => ({ key: `${m.endpoint_id}/${s.suite}`, text: noteOf(s.note, s.detail), m, s }))
-    .filter((n) => n.text && (n.s.status === "paused" || n.s.status === "failed"));
+  const notes = suites.map(({ m, s }) => ({ key: `${m.endpoint_id}/${s.suite}`, note: noteOf(s.note, s.detail), m, s }))
+    .filter((n) => n.note && (n.s.status === "paused" || n.s.status === "failed"));
 
   async function send(call: () => Promise<unknown>) {
     if (sending.current) return;
@@ -116,7 +117,7 @@ export function AgentDojoPanel({ expId }: { expId: string }) {
         </table>
       </div>
       {notes.map((n) => (
-        <p key={n.key} className="sig run-note" role="status">{`${n.m.label} ${n.s.suite}: ${n.text}`}</p>
+        <p key={n.key} className={`${n.note?.sig ? "sig " : ""}run-note`} role="status">{`${n.m.label} ${n.s.suite}: ${n.note?.text}`}</p>
       ))}
       <div className="run-ad-actions">
         {active && <Button disabled={busy} onClick={() => { void control("pause"); }}>{r.pause}</Button>}

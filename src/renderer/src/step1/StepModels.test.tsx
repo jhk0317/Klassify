@@ -294,4 +294,41 @@ describe("StepModels", () => {
       expect(await screen.findByText(t)).toBeInTheDocument();
     }
   });
+
+  describe("Lambda models", () => {
+    const lam = (over: Record<string, unknown> = {}) => ({
+      ...EP, id: "ep_l", label: "tiny-chat", model: "acme/tiny-chat", accepted_with_failure: false, probe: null, ran: false,
+      lambda: { repo: "acme/tiny-chat", revision: "989aa79c", vllm_version: "0.35.0", tool_call_parser: "hermes", parser_auto: true,
+        reasoning_parser: null, dtype: "bfloat16", max_model_len: 32768, max_model_len_reduced: false, quantization: null,
+        state: "ready", gpu: "A6000", price_cents_per_hour: 80, idle_ends_at: null, prep_seconds: 675, median_seconds: 2, ...over },
+    });
+
+    it("ModelColumn shows Lambda price and state", async () => {
+      setup({ probes: [], expModels: () => [lam()] });
+      render(<StepModels experimentId="exp_x" pollMs={5} />);
+      expect(await screen.findByText("Lambda A6000 시간당 $0.80")).toBeInTheDocument();
+      expect(screen.getByText("켜짐")).toBeInTheDocument();
+    });
+
+    it("says each state in the words of the billing pill", async () => {
+      const ends = new Date(Date.now() + 9 * 60_000 + 30_000).toISOString();
+      for (const [over, word] of [
+        [{ state: "preparing" }, "준비 중"], [{ state: "idle", idle_ends_at: ends }, "쉬는 중(10분 뒤 종료)"],
+        [{ state: "lost" }, "연결 끊김"], [{ state: "failed" }, "실패"],
+        [{ state: "off", gpu: null, price_cents_per_hour: null }, "꺼짐"],
+      ] as Array<[Record<string, unknown>, string]>) {
+        setup({ probes: [], expModels: () => [lam(over)] });
+        const r = render(<StepModels experimentId="exp_x" pollMs={5} />);
+        expect(await screen.findByText(word)).toBeInTheDocument();
+        r.unmount();
+      }
+    });
+
+    it("an off model shows only Lambda and the state", async () => {
+      setup({ probes: [], expModels: () => [lam({ state: "off", gpu: null, price_cents_per_hour: null })] });
+      render(<StepModels experimentId="exp_x" pollMs={5} />);
+      expect(await screen.findByText("Lambda")).toBeInTheDocument();
+      expect(screen.getByText("꺼짐")).toBeInTheDocument();
+    });
+  });
 });

@@ -127,4 +127,18 @@ describe("AgentDojoPanel", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(n()).toBe(b + 1);
   });
+
+  describe("Lambda notes", () => {
+    const withNote = (note: string) => view("paused", [model({ suites: [suite({ status: "paused", note })] })]);
+    const cases: Array<[string, string, boolean]> = [
+      ["lambda", "GPU 서버를 기다립니다.", false],
+      ["lambda_gone", "인스턴스가 종료돼 있습니다. 이어서 돌리면 다시 띄웁니다.", true],
+      ["lambda_failed", "GPU 서버를 준비하지 못했습니다. 이어서 돌리면 다시 띄웁니다.", true],
+    ];
+    it.each(cases)("%s", async (note, text, sig) => {
+      await mount(withNote(note));
+      const el = screen.getByText(`모델A workspace: ${text}`);
+      expect(el.classList.contains("sig")).toBe(sig);
+    });
+  });
 });

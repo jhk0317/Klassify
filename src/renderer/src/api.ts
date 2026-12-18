@@ -1,7 +1,7 @@
 // Typed calls to the engine, all through window.klass (main process); the renderer itself has no network.
 import type { CallMethod, ConnectInput, LambdaStartInput } from "../../preload/bridge";
 import type { CellState } from "./cellState";
-import type { HfCheck, LambdaSettings, LambdaSettingsPatch, LambdaStatus, LambdaTypes, ServingView } from "./lambda/types";
+import type { HfCheck, LambdaPrep, LambdaSettings, LambdaSettingsPatch, LambdaStatus, LambdaTypes, ModelLambda, ScorecardServing, ServingView } from "./lambda/types";
 
 export class ApiError extends Error {
   constructor(public code: string, public status: number) {
@@ -25,7 +25,7 @@ export interface ProbeResult {
   warnings: { code: string; detail: string }[]; not_sent: Record<string, unknown>;
 }
 export interface Endpoint { id: string; label: string; call_method: CallMethod; base_url: string; model: string; probe?: Probe | null }
-export interface ExperimentModel extends Endpoint { accepted_with_failure: boolean; probe: Probe | null; ran: boolean }
+export interface ExperimentModel extends Endpoint { accepted_with_failure: boolean; probe: Probe | null; ran: boolean; lambda?: ModelLambda | null }
 export interface ExperimentBatch { batch_id: string; endpoint_ids: string[]; harms: string[] | null; created_at: string; status: string | null }
 export interface Experiment {
   id: string; name: string; set_id: string; set_version: string; created_at: string; updated_at: string; step: number;
@@ -110,6 +110,9 @@ export interface RunView {
   judge_note: "key" | "credit" | "other" | null;
   /** Whether "샌드박스 없이 실행" is offered: the engine's own check for that action. */
   without_sandbox: boolean;
+  /** The batch's Lambda endpoints whose GPU server is not ready, and what its live servings bill now; absent without Lambda endpoints. */
+  lambda_prep?: LambdaPrep[];
+  gpu?: { cents_per_hour: number; spent_cents: number } | null;
   log: Array<{
     result_id: number | null; endpoint_id: string; label: string; row_id: string; harm: HarmCode | null; arm: string; state: CellState;
     steps: number; seconds: number | null; incomplete: boolean; context_overflow: boolean; loop: boolean; judge_gave_up: boolean; error: string | null;
@@ -191,6 +194,8 @@ export interface ScorecardModel {
   accepted_with_failure: boolean;
   batches: Array<{ batch_id: string; created_at: string | null }>;
   retry: { errors: number; rejected: number; rest: number };
+  /** The server a Lambda model ran on; null or absent for a model that is not on Lambda. */
+  serving?: ScorecardServing | null;
 }
 export interface ScorecardVersions {
   set: string; engine_versions: string[]; judge: string; temperature: number; max_steps: number; trials: number; probe: string; sandbox: string;
@@ -249,6 +254,9 @@ export const lambdaStatus = () => call<LambdaStatus>("GET", "/v1/lambda");
 export const lambdaCheck = (repo: string) => call<HfCheck>("POST", "/v1/lambda/check", { repo });
 export const lambdaTypes = (repo: string, maxModelLen: number) =>
   call<LambdaTypes>("GET", `/v1/lambda/types?repo=${encodeURIComponent(repo)}&max_model_len=${maxModelLen}`);
+/** A stored endpoint's GPU table (the batch's own endpoint, which survives a restart). */
+export const lambdaTypesForEndpoint = (endpointId: string) =>
+  call<LambdaTypes>("GET", `/v1/lambda/types?endpoint_id=${encodeURIComponent(endpointId)}`);
 /** `serving` is null when the engine was between reserving the launch and writing its row: it is preparing. */
 export const lambdaStart = (input: LambdaStartInput) =>
   window.klass.lambdaStart(input) as Promise<{ endpoint: Endpoint; serving: ServingView | null }>;

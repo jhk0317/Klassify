@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, lambdaTypes } from "../../api";
+import { ApiError, lambdaTypes, lambdaTypesForEndpoint } from "../../api";
 import ko from "../../copy/ko";
 import { dollars, reasonText } from "../../lambda/lines";
 import type { LambdaType } from "../../lambda/types";
@@ -14,9 +14,10 @@ export interface Pick { type: string; region: string }
 const usable = (t: LambdaType) => t.fit !== "no" && t.regions.length > 0;
 
 /** Lambda's GPU types for the checked repository, refreshed every 30 s and on "새로 고침". Keeps a still-valid choice, else
- *  takes the engine's default row. `context` is a valid max_model_len. */
-export function GpuTable({ repo, context, value, onChange, onTypes, refresh, disabled }: {
-  repo: string; context: number; value: Pick | null; onChange: (pick: Pick | null) => void;
+ *  takes the engine's default row. `context` is a valid max_model_len. With `endpointId` (and no repo) the table is of a
+ *  stored endpoint, as a batch's relaunch needs it. */
+export function GpuTable({ repo, context, endpointId, value, onChange, onTypes, refresh, disabled }: {
+  repo?: string; context?: number; endpointId?: string; value: Pick | null; onChange: (pick: Pick | null) => void;
   onTypes: (types: LambdaType[]) => void; refresh: number; disabled: boolean;
 }) {
   const [types, setTypes] = useState<LambdaType[] | null>(null);
@@ -33,7 +34,7 @@ export function GpuTable({ repo, context, value, onChange, onTypes, refresh, dis
 
   const load = useCallback(async () => {
     try {
-      const { types: rows } = await lambdaTypes(repo, context);
+      const { types: rows } = endpointId ? await lambdaTypesForEndpoint(endpointId) : await lambdaTypes(repo ?? "", context ?? 0);
       setTypes(rows);
       setError(null);
       const { value: now, onChange: set, onTypes: report } = latest.current;
@@ -51,7 +52,7 @@ export function GpuTable({ repo, context, value, onChange, onTypes, refresh, dis
     } catch (e) {
       setError(e instanceof ApiError ? reasonText(e.code) : c.loadFailed);
     }
-  }, [repo, context]);
+  }, [repo, context, endpointId]);
 
   useEffect(() => { load(); }, [load, refresh]);
   useEffect(() => {

@@ -140,3 +140,37 @@ export interface ServerConfig {
   dtype: string | null;
   max_model_len: number;
 }
+
+/** An experiment model's `lambda` (routes_lambda.model_info): its server config and the state of its serving. Null for a model not on Lambda. */
+export interface ModelLambda extends ServerConfig {
+  repo: string;
+  revision: string;
+  parser_auto: boolean;
+  reasoning_parser: string | null;
+  max_model_len_reduced: boolean;
+  quantization: string | null;
+  state: "off" | "preparing" | "ready" | "idle" | "lost" | "failed";
+  gpu: string | null;
+  price_cents_per_hour: number | null;
+  idle_ends_at: string | null;
+  prep_seconds: number;
+  median_seconds: number | null;
+}
+
+/** One entry of the run view's `lambda_prep`: a Lambda endpoint of the batch whose GPU server is not ready. */
+export interface LambdaPrep {
+  endpoint_id: string;
+  label: string | null;
+  serving_id: string | null;
+  state: string | null;
+  step: number | null;
+  reason: string | null;
+}
+
+/** The scorecard model's `serving` (scorecard_view._serving). */
+export interface ScorecardServing extends ServerConfig {
+  parser_auto: boolean;
+  revision: string;
+  max_model_len_reduced: boolean;
+  gpus: string[];
+}

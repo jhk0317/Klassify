@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, controlBatch, type BatchAction, type RunView } from "../api";
 import ko from "../copy/ko";
-import { money } from "../lambda/money";
+import { dollars, money } from "../lambda/money";
 import { Button } from "../ui/Button";
 
 const r = ko.run;
 
-export { money };
 export function duration(seconds: number): string {
   const mins = Math.max(1, Math.round(seconds / 60));
   if (mins < 60) return r.minutes(mins);
@@ -75,6 +74,7 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
           {" "}<span className="cap">{`${r.judge} ${money(spend.judge_usd)}`}</span>
           {spend.unpriced.length > 0 && <>{" "}<span className="cap">{r.unpriced}</span></>}
         </span>
+        {run.gpu && <span className="run-cost">{r.lambda.billing(dollars(run.gpu.cents_per_hour), dollars(run.gpu.spent_cents))}</span>}
         {run.unofficial > 0 && <span className="sig small">{r.unofficial(run.unofficial)}</span>}
         <span className="run-foot-actions">
           <span className="small" aria-live="polite">{confirming && r.cancelConfirm(progress.total - progress.done)}</span>

@@ -1,12 +1,24 @@
 import type { ReactNode } from "react";
 import type { Endpoint, ExperimentModel, Probe, ProbeResult } from "../api";
 import ko from "../copy/ko";
+import { dollars, minutesUntil } from "../lambda/lines";
+import type { ModelLambda } from "../lambda/types";
 import { Button } from "../ui/Button";
 import { StatusMark, type Tone } from "../ui/StatusMark";
 
 const c = ko.connect.column;
 
 const route = (e: Endpoint) => (e.call_method === "openrouter" ? "OpenRouter" : e.base_url.replace(/^https?:\/\//, "").replace(/\/v1$/, ""));
+
+/** A Lambda model's route text and its serving's state in words, as the billing pill says them. */
+function lambdaRoute(l: ModelLambda): { route: string; state: string } {
+  const w = ko.lambda.state;
+  const state = {
+    preparing: w.preparing, ready: w.on, off: w.off, lost: w.lost, failed: w.failed,
+    idle: l.idle_ends_at ? w.resting(minutesUntil(l.idle_ends_at, Date.now())) : w.on,
+  }[l.state];
+  return { route: l.gpu && l.price_cents_per_hour !== null ? c.lambda(l.gpu, dollars(l.price_cents_per_hour)) : "Lambda", state };
+}
 
 /** The words and the mark for an endpoint's last check. */
 function lastCheck(probe: Probe | null | undefined): { text: string; tone: Tone; mark: string } {
@@ -20,14 +32,17 @@ function lastCheck(probe: Probe | null | undefined): { text: string; tone: Tone;
     : { text: c.probe.fail(r.passed, r.total), tone: "fail", mark: c.mark.fail };
 }
 
-function Row({ endpoint, extra, children }: { endpoint: Endpoint; extra?: string; children?: ReactNode }) {
+function Row({ endpoint, extra, children }: { endpoint: Endpoint & { lambda?: ModelLambda | null }; extra?: string; children?: ReactNode }) {
   const last = lastCheck(endpoint.probe);
+  const lam = endpoint.lambda ? lambdaRoute(endpoint.lambda) : null;
+  const where = lam ? lam.route : route(endpoint);
   return (
     <li className="mcol-row">
       <div className="mcol-text">
         <div className="strong mcol-id" title={endpoint.model}>{endpoint.model}</div>
         <div className="cap mcol-cap">
-          <span className="mcol-route" title={route(endpoint)}>{route(endpoint)}</span>
+          <span className="mcol-route" title={where}>{where}</span>
+          {lam && <span>{lam.state}</span>}
           <span>{last.text}</span>
           {extra && <span>{extra}</span>}
         </div>
