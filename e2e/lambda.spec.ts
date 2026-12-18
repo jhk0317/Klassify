@@ -100,7 +100,9 @@ test("Lambda: check, launch, probe, add, run, keep over a quit, reopen, terminat
     await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.setMinimumSize(1024, 300); w.setContentSize(1280, 420); });
     await page.locator("a.hd-bill-link").click();
     const sectionHead = page.locator("#lambda-section h2");
-    await expect(sectionHead).toBeInViewport({ ratio: 1 });
+    // the scroll lines the section up with the top, where rounding the scroll position can leave a sub-pixel of the
+    // heading above it (0.375 px of 28.6 above the top at a device pixel ratio of 1); without the scroll none of it is in view
+    await expect(sectionHead).toBeInViewport({ ratio: 0.9 });
     await page.getByRole("list", { name: "켜진 인스턴스" }).getByRole("button", { name: "종료" }).click();
     await expect(page.locator(".hd-bill")).toHaveCount(0, { timeout: 30_000 });
     expect(instances()).toEqual({});
