@@ -292,8 +292,11 @@ def model_info(ctx, endpoint):
     result = (probe or {}).get("result") or {}
     full = result if result.get("total") and not result.get("quick") else {}
     info = {k: config[k] for k in _SERVER_FIELDS}
-    info.update(state=_state(view), gpu=view["gpu"] if view else None,
-                price_cents_per_hour=view["price_cents_per_hour"] if view else None,
+    # off: the GPU and price of the newest serving, the one a relaunch uses (R-P4-20); none at all, none shown
+    rows = [] if view else ctx.app.servings(endpoint["id"])
+    shown = view or (rows[-1] if rows else None)
+    info.update(state=_state(view), gpu=shown["gpu"] if shown else None,
+                price_cents_per_hour=shown["price_cents_per_hour"] if shown else None,
                 idle_ends_at=view["idle_ends_at"] if view else None,
                 prep_seconds=hf_check.prep_seconds(config["weights_bytes"]), median_seconds=full.get("median_seconds"))
     return info

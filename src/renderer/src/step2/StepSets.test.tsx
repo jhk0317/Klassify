@@ -359,8 +359,9 @@ describe("StepSets", () => {
     });
 
     it("StepSets says it will relaunch when off", async () => {
-      setup({ models: [lam({ state: "off", gpu: null })] as never });
+      setup({ models: [lam({ state: "off" })] as never }); // off keeps the newest serving's GPU and price (R-P4-20)
       render(<StepSets experimentId="exp_x" />);
+      expect(await screen.findByText("예상 GPU 시간 약 0.42시간, 약 $0.46 (추정)")).toBeInTheDocument();
       expect(await screen.findByText("실행 시작 때 같은 설정으로 다시 띄웁니다(준비 약 12분, 시간당 $1.09)")).toBeInTheDocument();
     });
 

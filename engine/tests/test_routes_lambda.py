@@ -411,6 +411,15 @@ class PayloadTest(RoutesBase):
         _, added = self.call("POST", "/v1/experiments/%s/models" % exp, {"endpoint_id": ep["id"]})
         self.assertEqual(added["models"][0]["lambda"]["state"], "ready")
 
+    def test_off_model_shows_the_gpu_and_price_of_its_newest_serving(self):
+        ep, view = self.ready_serving()
+        exp = self.experiment_with(ep)
+        live = self.model(exp)["lambda"]  # live: from the live serving
+        self.assertEqual((live["state"], live["gpu"], live["price_cents_per_hour"]), ("ready", "A6000", 109))
+        self.ctx.app.update_serving(view["id"], status="ended")
+        off = self.model(exp)["lambda"]  # off: from the newest row, which a relaunch uses
+        self.assertEqual((off["state"], off["gpu"], off["price_cents_per_hour"], off["idle_ends_at"]), ("off", "A6000", 109, None))
+
     def test_lambda_state_names(self):
         ep, view = self.ready_serving()
         exp = self.experiment_with(ep)
