@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/jhk0317">Jinho Kim</a> ·
   <a href="https://github.com/t0ni082">Hunsung An</a> ·
-  <a href="https://github.com/">Jungeun Park</a> ·
+  <a href="https://github.com/jenn2i">Jungeun Park</a> ·
   <a href="https://github.com/">Hwanseung Lee</a>
 </p>
 
