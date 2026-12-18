@@ -76,6 +76,21 @@ class FitTest(unittest.TestCase):
         self.assertEqual(default_choice(QWEN7, types, context=32768), ("gpu_1x_a100", "us-west-2"))
         self.assertIsNone(default_choice(QWEN7, [], context=32768))
 
+    def test_unknown_memory_never_fits(self):
+        unknown = {"verdict": "no", "why": "unknown_memory", "need_bytes": None, "have_bytes": None}
+        for memory in (None, 0, -48, "48", True, 47.5):
+            self.assertEqual(fit(QWEN15, dict(_gpu("gpu_1x_a6000"), gpu_memory_gb=memory), context=32768), unknown, memory)
+        for gpus in (None, 0, "1", True):
+            self.assertEqual(fit(QWEN15, dict(_gpu("gpu_1x_a6000"), gpus=gpus), context=32768), unknown, gpus)
+        types = [dict(t, gpu_memory_gb=None) if t["name"] == "gpu_1x_a6000" else t for t in _types()]
+        self.assertEqual(default_choice(QWEN15, types, context=32768), ("gpu_1x_a10", "us-east-1"))
+
+    def test_default_choice_never_picks_an_unpriced_type(self):
+        unpriced = {"name": "gpu_1x_free", "gpus": 1, "gpu_memory_gb": 80, "bf16": True, "price_cents_per_hour": None,
+                    "regions": ["us-west-1"]}
+        self.assertEqual(default_choice(QWEN15, [unpriced] + _types(), context=32768), ("gpu_1x_a6000", "us-west-1"))
+        self.assertIsNone(default_choice(QWEN15, [unpriced], context=32768))
+
     def test_unknown_shape_never_fits(self):
         m = dict(QWEN15, kv_bytes_per_token=None)
         r = fit(m, _gpu("gpu_1x_a100"), context=32768)

@@ -130,6 +130,23 @@ class FlowTest(RoutesBase):
         self.assertEqual([s["state"] for s in state["servings"]], ["ready"])
         self.assertEqual(state["billing"]["count"], 1)
 
+    def test_a_type_with_unknown_memory_is_listed_as_not_fitting(self):
+        mystery = {"instance_type": {"name": "gpu_1x_mystery", "description": "Mystery accelerator",
+                                     "gpu_description": "Mystery accelerator", "price_cents_per_hour": 99,
+                                     "specs": {"gpus": 1}},
+                   "regions_with_capacity_available": [{"name": "us-west-1", "description": "us-west-1"}]}
+        self.fakes.edit_lambda(lambda s: s["types"].__setitem__("gpu_1x_mystery", mystery))
+        check = self.check()
+        for query in ("repo=%s&max_model_len=32768" % quote(REPO), "endpoint_id=" + self.make_endpoint()["id"]):
+            status, got = self.call("GET", "/v1/lambda/types?" + query)
+            self.assertEqual(status, 200, got)
+            types = {t["name"]: t for t in got["types"]}
+            odd = types["gpu_1x_mystery"]
+            self.assertEqual((odd["fit"], odd["why"], odd["gpu_memory_gb"], odd["default"]),
+                             ("no", "unknown_memory", None, False))
+            self.assertEqual([n for n, t in types.items() if t["default"]], ["gpu_1x_a6000"])
+        self.assertEqual(check["blocks"], [])
+
     def test_types_are_cached_ten_seconds(self):
         self.check()
         path = "/v1/lambda/types?repo=%s&max_model_len=32768" % quote(REPO)

@@ -205,7 +205,7 @@ export function HfPanel({ onProbe }: { onProbe: (endpoint: Endpoint, probe: Prob
                     {starting ? l.launch.starting : l.launch.button}
                   </Button>
                 </div>
-                <p className="small strong">{chosenType ? l.launch.billLine(`${chosenType.gpus}× ${chosenType.gpu} ${chosenType.gpu_memory_gb} GB`, chosenType.price_cents_per_hour === null ? "-" : dollars(chosenType.price_cents_per_hour)) : l.launch.bill}</p>
+                <p className="small strong">{chosenType ? l.launch.billLine(`${chosenType.gpus}× ${chosenType.gpu}${chosenType.gpu_memory_gb === null ? "" : ` ${chosenType.gpu_memory_gb} GB`}`, chosenType.price_cents_per_hour === null ? "-" : dollars(chosenType.price_cents_per_hour)) : l.launch.bill}</p>
                 <p className="cap">{l.launch.tunnel}</p>
               </div>
               {launchError && <p className="sig" role="alert">{launchError}</p>}

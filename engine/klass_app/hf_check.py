@@ -304,8 +304,15 @@ def _overhead(weights: int) -> int:
     return int(max(OVERHEAD_MIN, OVERHEAD_SHARE * weights))
 
 
+def _count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def fit(model: dict, gpu: dict, *, context: int) -> dict:
-    """Whether the model's bf16 weights, a KV cache for CONCURRENT runs at once and some overhead fit the GPUs."""
+    """Whether the model's bf16 weights, a KV cache for CONCURRENT runs at once and some overhead fit the GPUs. A type
+    whose GPU count or memory is not known (a description lambda_api could not read) never fits: unknown_memory."""
+    if not _count(gpu.get("gpus")) or not _count(gpu.get("gpu_memory_gb")):
+        return {"verdict": "no", "why": "unknown_memory", "need_bytes": None, "have_bytes": None}
     have = int(gpu["gpus"] * gpu["gpu_memory_gb"] * GIB * UTILIZATION)
     w = int(model["weights_bytes"])
     need = w + _kv(model, max(context, CONCURRENT * min(context, FIT_CONTEXT_CAP))) + _overhead(w)  # vLLM must hold one full max_model_len
@@ -335,8 +342,10 @@ def fit(model: dict, gpu: dict, *, context: int) -> dict:
 
 
 def default_choice(model: dict, types: list, *, context: int):
-    """The cheapest bf16 type the model fits on that has a region, with its first region; None when there is none."""
-    for t in sorted(types, key=lambda x: (x.get("price_cents_per_hour") or 0, x.get("name") or "")):
+    """The cheapest bf16 type the model fits on that has a region, with its first region; None when there is none. A
+    type without a price is never the default: its cost could not be shown."""
+    priced = [t for t in types if t.get("price_cents_per_hour") is not None]
+    for t in sorted(priced, key=lambda x: (x["price_cents_per_hour"], x.get("name") or "")):
         if t.get("regions") and fit(model, t, context=context)["verdict"] == "fits":
             return t["name"], t["regions"][0]
     return None

@@ -140,6 +140,32 @@ describe("HfPanel", () => {
     });
   });
 
+  it("a GPU whose memory the engine could not read says so and is never chosen (I2)", async () => {
+    setup({
+      types: () => ({
+        ...TYPES,
+        types: [...TYPES.types, type({ name: "gpu_1x_mystery", gpu: "Mystery", gpu_memory_gb: null, default: false, fit: "no", why: "unknown_memory" })],
+      }),
+    });
+    render(<HfPanel onProbe={vi.fn()} />);
+    await check();
+    const odd = await screen.findByRole("radio", { name: /gpu_1x_mystery/ });
+    expect(odd).toBeDisabled();
+    const row = within(odd.closest("tr") as HTMLElement);
+    expect(row.getByText("이 GPU의 메모리를 알 수 없어 고를 수 없습니다.")).toBeInTheDocument();
+    expect(row.getByText("1× GPU")).toBeInTheDocument();
+    expect(screen.queryByText(/null/)).not.toBeInTheDocument();
+  });
+
+  it("the bill line of a chosen type without a memory size leaves the size out (M3)", async () => {
+    setup({ types: () => ({ ...TYPES, types: [type({ gpu_memory_gb: null })] }) });
+    render(<HfPanel onProbe={vi.fn()} />);
+    await check();
+    await waitFor(() => expect(screen.getByRole("radio", { name: /gpu_1x_a6000/ })).toBeChecked());
+    expect(screen.getByText("누르면 바로 과금이 시작됩니다. 1× A6000, 시간당 $1.09")).toBeInTheDocument();
+    expect(screen.queryByText(/null/)).not.toBeInTheDocument();
+  });
+
   it("a changed parser is not auto and keeps the check's reasoning parser (R-P4-16)", async () => {
     const { lambdaStart } = setup({ check: { ...CHECK, reasoning_parser: "qwen3" } });
     render(<HfPanel onProbe={vi.fn()} />);

@@ -50,7 +50,7 @@ describe("lambda lines", () => {
   const CODES = [
     // hf_check.py blocks, warnings, fit why, check errors
     "no_safetensors", "token_needed", "token_rejected", "gated_license", "no_config", "remote_code", "context_too_short", "unknown_shape",
-    "template_no_tools", "no_parser", "quantized", "too_big", "heads_split", "no_bf16", "not_found", "unreachable",
+    "template_no_tools", "no_parser", "quantized", "too_big", "heads_split", "no_bf16", "unknown_memory", "not_found", "unreachable",
     // lambda_api.py LambdaError codes (_code_for, _request, _once)
     "key_rejected", "blocked", "no_capacity", "quota", "rate_limited", "lambda_error",
     // lambda_ssh.py SshError codes (tunnel_failed; ssh_failed and host_key_mismatch are below)

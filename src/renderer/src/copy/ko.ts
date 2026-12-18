@@ -697,6 +697,7 @@ const ko = {
       too_big: "GPU 메모리에 들어가지 않습니다.",
       heads_split: "GPU 개수로 attention head를 나눌 수 없습니다.",
       no_bf16: "이 GPU는 bf16을 지원하지 않습니다.",
+      unknown_memory: "이 GPU의 메모리를 알 수 없어 고를 수 없습니다.",
       // check and Lambda errors
       not_found: "저장소를 찾을 수 없습니다.",
       unreachable: "연결하지 못했습니다. 네트워크를 확인하세요.",
