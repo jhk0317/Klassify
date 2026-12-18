@@ -1,20 +1,18 @@
-## 설치
+Klassify runs the fixed KLASS prompt-injection benchmark on your own models, with your own keys.
 
-사용하는 Mac에 맞는 파일을 받습니다. Apple 메뉴 > 이 Mac에 관하여에서 Apple silicon Mac은 "칩", Intel Mac은 "프로세서"가 표시됩니다.
+## Download
 
-- Apple 칩(M1, M2 등): `Klassify-{{VERSION}}-arm64.dmg`
-- Intel 프로세서: `Klassify-{{VERSION}}-x64.dmg`
+Pick the file for your Mac. In Apple menu > About This Mac, an Apple silicon Mac shows "Chip" and an Intel Mac shows "Processor".
 
-macOS 13 이상이 필요합니다.
+- Apple silicon (M1, M2 and later): `Klassify-{{VERSION}}-arm64.dmg`
+- Intel: `Klassify-{{VERSION}}-x64.dmg`
 
-## 처음 실행
+macOS 13 or newer is required. {{SIGNING}}
 
-dmg를 열고 Klassify를 응용 프로그램 폴더로 끌어다 놓은 뒤, 응용 프로그램에서 엽니다.
+## First launch
 
-## 파일 확인
+Open the dmg, drag Klassify to the Applications folder, and open it from Applications.
 
-`SHA256SUMS.txt`에 두 dmg의 SHA-256 값이 있습니다. 받은 dmg와 같은 폴더에 두고 `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`로 확인합니다.
+## Verify the download
 
-## English
-
-Klassify runs the fixed KLASS prompt-injection benchmark on your own models, with your own keys. Download `arm64` for Apple silicon Macs and `x64` for Intel Macs; macOS 13 or newer is required. {{SIGNING_EN}} Drag it to Applications and open it. Verify the download with `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`.
+`SHA256SUMS.txt` holds the SHA-256 of both dmgs. Put it in the same folder as the dmg you downloaded and run `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`.

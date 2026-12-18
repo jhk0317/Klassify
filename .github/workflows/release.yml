@@ -3,7 +3,7 @@
 #   release with both dmgs as its downloads and marks it latest when they are notarized, or leaves a draft when they are not.
 # - Run by hand: a dry run. It builds and signs, uploads the dmgs as workflow artifacts, and creates no release.
 # Signing follows the secrets: with all five Apple secrets the dmgs are Developer ID signed and notarized; with none
-# they are signed ad hoc and the draft is marked 서명 전 빌드 with how to open it; with only some, the run stops.
+# they are signed ad hoc and the draft is marked unsigned build with how to open it; with only some, the run stops.
 # Runner labels (checked 2026-12-07): macos-26 is arm64 and macos-26-intel is a real Intel runner, so the x64
 # smoke test runs natively and needs no Rosetta. Both default to Xcode 26.6.
 name: Release
@@ -67,7 +67,7 @@ jobs:
           done
           case "$set_count" in
             5) echo "signed=true" >> "$GITHUB_OUTPUT"; echo "Developer ID signing and notarization" ;;
-            0) echo "signed=false" >> "$GITHUB_OUTPUT"; echo "::warning::No Apple signing secrets: the dmgs are signed ad hoc (서명 전 빌드)" ;;
+            0) echo "signed=false" >> "$GITHUB_OUTPUT"; echo "::warning::No Apple signing secrets: the dmgs are signed ad hoc (unsigned build)" ;;
             *) echo "only $set_count of the 5 Apple signing secrets are set; set all five or none" >&2; exit 1 ;;
           esac
       - name: Decode the App Store Connect API key
@@ -184,15 +184,15 @@ jobs:
           notes="$RUNNER_TEMP/release-notes.md"
           title="Klassify $GITHUB_REF_NAME"
           if [ "$SIGNED" = true ]; then
-            signing_en="The app is signed by the developer and notarized by Apple."
+            signing="The app is signed by the developer and notarized by Apple."
             : > "$notes"
           else
-            signing_en="This build is signed ad hoc and not notarized by Apple yet; see 서명 전 빌드 above for how to open it the first time."
-            title="$title (서명 전 빌드)"
+            signing="This build is signed ad hoc and not notarized by Apple yet; see Unsigned build above for how to open it the first time."
+            title="$title (unsigned build)"
             cat .github/release-notes-unsigned.md > "$notes"
             echo >> "$notes"
           fi
-          sed -e "s/{{VERSION}}/$version/g" -e "s|{{SIGNING_EN}}|$signing_en|" .github/release-notes.md >> "$notes"
+          sed -e "s/{{VERSION}}/$version/g" -e "s|{{SIGNING}}|$signing|" .github/release-notes.md >> "$notes"
           cd release-files
           arm="Klassify-${version}-arm64.dmg"
           x64="Klassify-${version}-x64.dmg"

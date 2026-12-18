@@ -1,8 +1,8 @@
-## 서명 전 빌드
+## Unsigned build
 
-이 dmg는 Apple 공증을 받지 않은 빌드입니다(ad hoc 서명). 처음 열 때 macOS가 확인할 수 없는 앱이라며 막습니다. 한 번만 이렇게 엽니다.
+This dmg is signed ad hoc and not notarized by Apple. The first time you open it, macOS blocks it as an app it cannot verify. Open it once like this:
 
-1. Klassify를 응용 프로그램 폴더로 끌어다 놓고 엽니다. 막히면 "완료"를 누릅니다.
-2. 시스템 설정 > 개인정보 보호 및 보안으로 가서, 아래쪽 보안 항목의 Klassify 옆 "그래도 열기"를 누르고 한 번 더 "그래도 열기"를 누릅니다.
+1. Drag Klassify to the Applications folder and open it. When macOS blocks it, click "Done".
+2. Go to System Settings > Privacy & Security, click "Open Anyway" next to Klassify in the Security section, then click "Open Anyway" again.
 
-"손상되었기 때문에 열 수 없습니다"가 나오면 터미널에서 `xattr -dr com.apple.quarantine /Applications/Klassify.app`을 실행한 뒤 다시 엽니다.
+If macOS says Klassify "is damaged and can't be opened", run `xattr -dr com.apple.quarantine /Applications/Klassify.app` in Terminal and open it again.
