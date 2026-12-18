@@ -603,6 +603,67 @@ class ShutdownTest(ManagerTestBase):
         self.assertIn(row["instance_id"], self.fakes.instances())
 
 
+class ReservationTest(ManagerTestBase):
+    """M2: a demand that found a launch reserved answered "preparing", so the launch's refusal before it wrote its row
+    must reach that demand's batch as on_failed; otherwise it waits, holding the queue, for a callback that never comes."""
+
+    def reserved_launch(self, ep, **kw):
+        self.fakes.edit_lambda(lambda s: s["delays"].update({"/instance-types": 0.8}))  # read after the reservation
+        result = []
+
+        def launch():
+            try:
+                result.append(self.mgr.launch(ep["id"], **kw))
+            except (ValueError, LookupError) as e:
+                result.append(str(e))
+        t = threading.Thread(target=launch)
+        t.start()
+        self.addCleanup(t.join, 10)
+        self.fakes.wait(lambda: self.mgr._by_endpoint.get(ep["id"], "") is None)
+        return t, result
+
+    def test_a_refused_launch_tells_the_demand_that_waited_on_its_reservation(self):
+        ep = self.fakes.endpoint()
+        t, result = self.reserved_launch(ep, instance_type="gpu_1x_nonexistent", region="us-west-1")
+        self.assertEqual(self.mgr.demand(ep["id"]), ("preparing", None))
+        self.assertTrue(self.mgr.launching(ep["id"]))
+        t.join(10)
+        self.assertEqual(result, ["bad_instance_type"])
+        self.assertEqual(self.events, [("failed", ep["id"], "bad_instance_type")])
+        self.assertNotIn(ep["id"], self.mgr._by_endpoint)
+        self.assertFalse(self.mgr.launching(ep["id"]))
+
+    def test_lambda_failing_under_the_reservation_tells_it_too(self):
+        ep = self.fakes.endpoint()
+        t, result = self.reserved_launch(ep, **A6000)
+        self.assertEqual(self.mgr.demand(ep["id"]), ("preparing", None))
+        self.fakes.edit_lambda(lambda s: s.update(key="fake-lambda-key-" + "0009"))  # the types read in flight is refused
+        t.join(10)
+        self.assertEqual(result, ["key_rejected"])
+        self.assertEqual(self.events, [("failed", ep["id"], "key_rejected")])
+
+    def test_a_replaced_failed_serving_comes_back_and_the_demand_hears(self):
+        self.fakes.edit_lambda(lambda s: s.update(launch_error="capacity"))
+        ep = self.fakes.endpoint()
+        old = self.launch_to(ep, "failed")  # no stock at step 1: failed with no instance, replaced by the next launch
+        self.fakes.edit_lambda(lambda s: s.update(launch_error=None))
+        self.events.clear()
+        t, result = self.reserved_launch(ep, instance_type="gpu_1x_nonexistent", region="us-west-1")
+        self.assertEqual(self.mgr.demand(ep["id"]), ("preparing", None))
+        t.join(10)
+        self.assertEqual(result, ["bad_instance_type"])
+        self.assertEqual(self.events, [("failed", ep["id"], "bad_instance_type")])
+        self.assertEqual(self.mgr._by_endpoint[ep["id"]], old["id"])  # back as it was
+        self.assertEqual(self.serving(old["id"])["status"], "failed")
+
+    def test_a_launch_after_stop_fires_nothing(self):
+        ep = self.fakes.endpoint()
+        t, result = self.reserved_launch(ep, **A6000)
+        self.mgr.stop()
+        t.join(10)
+        self.assertEqual(result, ["stopping"])
+        self.assertEqual(self.events, [])
+
 class CostTest(unittest.TestCase):
     def test_cost(self):
         t0 = "2026-12-18T01:00:00.000000Z"

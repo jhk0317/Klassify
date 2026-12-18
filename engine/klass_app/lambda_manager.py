@@ -401,7 +401,8 @@ class LambdaManager:
     def launch(self, endpoint_id: str, *, instance_type: str, region: str, purpose: str = "connect") -> dict:
         """Start a serving of a Lambda endpoint; returns its view. LookupError for an unknown endpoint; ValueError
         not_lambda, lambda_key_missing, vllm_key_missing, hf_token_missing, serving_live, bad_instance_type, stopping,
-        or a Lambda error code from reading the instance types."""
+        or a Lambda error code from reading the instance types. A refusal after the endpoint was reserved also comes as
+        on_failed(endpoint_id, code): a demand() that found the reservation answered "preparing" and waits for it."""
         if purpose not in PURPOSES:
             raise ValueError("bad_purpose")
         endpoint = self.ctx.app.endpoint(endpoint_id)
@@ -427,15 +428,20 @@ class LambdaManager:
                                            description=kind["description"], gpu=kind["gpu"], gpus=kind["gpus"],
                                            region=region, price_cents_per_hour=kind["price_cents_per_hour"],
                                            image_family=IMAGE_FAMILY)
-        except BaseException:
+        except BaseException as e:
+            released = False
             with self._lock:  # nothing started: the endpoint is free again, or its failed serving is back as it was
                 if self._by_endpoint.get(endpoint_id, "") is None:
+                    released = True
                     if replaced is not None:
                         replaced.ending = False
                         self._live[replaced.id] = replaced
                         self._by_endpoint[endpoint_id] = replaced.id
                     else:
                         del self._by_endpoint[endpoint_id]
+            if released:  # a demand that found the reservation answered "preparing": it hears the refusal (M2)
+                code = str(e) if isinstance(e, ValueError) else e.code if isinstance(e, LambdaError) else "error"
+                self._fire("failed", endpoint_id, code)
             raise
         live = _Live(row)
         with self._lock:
