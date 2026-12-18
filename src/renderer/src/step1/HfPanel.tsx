@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { RendererSecret } from "../../../preload/bridge";
 import {
-  ApiError, getProbe, lambdaCheck, lambdaServingRetry, lambdaServingStop, lambdaStart,
+  getProbe, lambdaCheck, lambdaServingRetry, lambdaServingStop, lambdaStart,
   type Endpoint, type Probe,
 } from "../api";
 import ko from "../copy/ko";
-import { dollars, reasonText } from "../lambda/lines";
+import { codeOf, dollars, reasonText } from "../lambda/lines";
 import { useLambdaStatus } from "../lambda/LambdaStatus";
 import type { HfCheck, LambdaType, ServingView } from "../lambda/types";
 import { navigate } from "../routes";
@@ -21,9 +21,6 @@ const l = ko.lambda;
 /** The tool-call parsers vLLM offers that the engine's parser table can pick (design §5.4). */
 const PARSERS = ["hermes", "qwen3_xml", "llama3_json", "llama4_pythonic", "mistral", "openai", "glm45", "glm47", "deepseek_v3", "deepseek_v31", "granite", "granite4"];
 const DEFAULT_CONTEXT = 32768; // the engine's FIT_CONTEXT_CAP
-
-/** The code of an error: an engine error's own, or the last word of what an IPC call threw. */
-const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : String((e as Error)?.message ?? "").split(/:\s*/).pop() ?? "");
 
 /** `seen`: the status poll has returned this serving at least once, so its absence later means it ended. */
 interface Followed { endpoint: Endpoint; servingId: string | null; last: ServingView | null; seen: boolean }

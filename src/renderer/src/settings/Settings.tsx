@@ -7,7 +7,9 @@ import { PageHead } from "../ui/PageHead";
 import { SectionHead } from "../ui/SectionHead";
 import { SettingRow } from "../ui/SettingRow";
 import { StatusMark } from "../ui/StatusMark";
+import { codeOf } from "../lambda/lines";
 import { AgentDojoRow } from "./AgentDojoRow";
+import { LambdaSection } from "./LambdaSection";
 
 const NAMES: RendererSecret[] = ["openrouter", "lambda", "huggingface"];
 const c = ko.settings;
@@ -34,8 +36,8 @@ function KeyRow({ name, has, onSaved }: { name: RendererSecret; has: boolean; on
       setEditing(false);
       setError(null);
       onSaved();
-    } catch {
-      setError(c.saveFailed);
+    } catch (e) {
+      setError(name === "lambda" && codeOf(e) === "lambda_instance_on" ? ko.lambda.settings.instanceOn : c.saveFailed);
     }
   }
 
@@ -179,6 +181,8 @@ export function Settings() {
         <p className="sec-caption">{c.keysCaption}</p>
         {status && NAMES.map((n) => <KeyRow key={n} name={n} has={status[n]} onSaved={refresh} />)}
       </section>
+
+      <LambdaSection />
 
       <section>
         <SectionHead label={c.docker} />

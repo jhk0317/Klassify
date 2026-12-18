@@ -342,3 +342,20 @@ a.hd-item:not(.hd-cur):hover { color: var(--ink); }
 .hf-server { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 24px; }
 .hf-launch { display: flex; flex-direction: column; gap: 8px; }
 .chk .step-line { flex: 1 0 100%; }
+
+.hd-bill { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 14px; }
+.hd-bill-link { color: inherit; text-decoration: none; font-weight: 600; }
+.hd-bill-link:hover { text-decoration: underline; }
+.hd-bill-keep { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
+.hd-bill-keep, .hd-bill-link { -webkit-app-region: no-drag; }
+
+.lam-notices { display: grid; gap: 8px; margin-bottom: 24px; }
+.lam-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px; border-radius: var(--r-box); background: var(--fill); color: var(--ink2); font-size: 14px; line-height: 1.5; }
+.lam-notice-text { flex: 1 1 320px; min-width: 0; }
+.lam-notice-actions { display: flex; gap: 8px; }
+
+.lam-inst { list-style: none; margin: 0; padding: 0; }
+.lam-inst li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 14px 0; border-top: 1px solid var(--line); }
+.lam-inst .lam-type { flex: 1 1 140px; font-weight: 600; }
+.lam-inst .lam-cell { flex: 0 1 auto; color: var(--ink2); }
+.lam-inst-empty { padding: 14px 0; border-top: 1px solid var(--line); color: var(--ink2); }

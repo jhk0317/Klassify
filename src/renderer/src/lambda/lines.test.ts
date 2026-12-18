@@ -1,5 +1,7 @@
 import ko from "../copy/ko";
-import { ctxK, dollars, hoursMinutes, pathLine, reasonText, serverLine } from "./lines";
+import { ApiError } from "../api";
+import { codeOf, ctxK, dollars, hoursMinutes, pathLine, reasonText, serverLine, stateWord } from "./lines";
+import type { ServingView } from "./types";
 
 const cfg = { vllm_version: "0.35.0", tool_call_parser: "hermes", dtype: "bfloat16", max_model_len: 32768 };
 
@@ -69,5 +71,36 @@ describe("lambda lines", () => {
       expect(reasonText(code), code).not.toBe(ko.lambda.unknownReason);
     }
     expect(new Set(CODES).size).toBe(CODES.length);
+  });
+});
+
+describe("stateWord", () => {
+  const NOW = Date.parse("2026-12-18T10:00:00Z");
+  const v = (over: Partial<ServingView>) => ({ state: "ready", billable: true, idle_ends_at: null, ...over }) as ServingView;
+  it("launch steps read 준비 중, ready reads 켜짐", () => {
+    for (const s of ["launching", "booting", "connecting", "preparing", "downloading", "starting", "checking"] as const) expect(stateWord(v({ state: s }), NOW)).toBe("준비 중");
+    expect(stateWord(v({}), NOW)).toBe("켜짐");
+  });
+  it("a ready serving with an idle end reads 쉬는 중 with the minutes", () => {
+    expect(stateWord(v({ idle_ends_at: new Date(NOW + 7.5 * 60000).toISOString() }), NOW)).toBe("쉬는 중(8분 뒤 종료)");
+    expect(stateWord(v({ idle_ends_at: new Date(NOW - 1000).toISOString() }), NOW)).toBe("쉬는 중(1분 뒤 종료)");
+  });
+  it("ended reads 꺼짐; a billable terminating serving does not", () => {
+    expect(stateWord(v({ state: "ended", billable: false }), NOW)).toBe("꺼짐");
+    expect(stateWord(v({ state: "terminating", billable: false }), NOW)).toBe("꺼짐");
+    expect(stateWord(v({ state: "terminating", billable: true }), NOW)).toBe("끄는 중");
+  });
+  it("failed, stalled, lost and unknown have their own words", () => {
+    expect(stateWord(v({ state: "failed" }), NOW)).toBe("실패");
+    expect(stateWord(v({ state: "stalled" }), NOW)).toBe("멈춤");
+    expect(stateWord(v({ state: "lost" }), NOW)).toBe("연결 끊김");
+    expect(stateWord(v({ state: "unknown" }), NOW)).toBe("상태 모름");
+  });
+});
+
+describe("codeOf", () => {
+  it("reads an ApiError's code and the last word of an IPC error", () => {
+    expect(codeOf(new ApiError("terminate_failed", 502))).toBe("terminate_failed");
+    expect(codeOf(new Error("Error invoking remote method 'x': Error: lambda_instance_on"))).toBe("lambda_instance_on");
   });
 });

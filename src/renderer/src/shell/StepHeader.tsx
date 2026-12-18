@@ -1,4 +1,5 @@
 import ko from "../copy/ko";
+import { BillingPill } from "./BillingPill";
 import { PublicTab, SettingsLink } from "./headerParts";
 
 /** Inside an experiment: the way back, the experiment name, the five steps. Steps up to `reachable` (at most 3) are links; 4 and 5 open on `reviewOpen` and `reportOpen`. */
@@ -37,6 +38,7 @@ export function StepHeader({ experimentId, experimentName, step, reachable, revi
         })}
       </nav>
       <div className="hd-right">
+        <BillingPill />
         <PublicTab />
         <SettingsLink />
       </div>

@@ -1,5 +1,6 @@
+import { ApiError } from "../api";
 import ko from "../copy/ko";
-import type { ServerConfig } from "./types";
+import type { ServerConfig, ServingView } from "./types";
 
 export { dollars } from "./money";
 
@@ -32,3 +33,25 @@ export function hoursMinutes(minutes: number): string {
 
 /** The words for an engine code (a block, a failed step, a refusal); an unknown code gets the generic line. */
 export const reasonText = (code: string | null | undefined): string => (code && ko.lambda.reasons[code]) || ko.lambda.unknownReason;
+
+/** The code of an error: an engine error's own, or the last word of what an IPC call threw. */
+export const codeOf = (e: unknown): string =>
+  e instanceof ApiError ? e.code : String((e as Error)?.message ?? "").split(/:\s*/).pop() ?? "";
+
+/** Minutes until `iso` from `now` (ms), rounded up, at least 1. */
+export const minutesUntil = (iso: string, now: number): number => Math.max(1, Math.ceil((Date.parse(iso) - now) / 60000));
+
+/** A serving's state in words (design §9.2). A terminating serving that still bills is 끄는 중, not 꺼짐. */
+export function stateWord(view: Pick<ServingView, "state" | "billable" | "idle_ends_at">, now: number): string {
+  const w = ko.lambda.state;
+  switch (view.state) {
+    case "ready": return view.idle_ends_at ? w.resting(minutesUntil(view.idle_ends_at, now)) : w.on;
+    case "ended": return w.off;
+    case "terminating": return view.billable ? w.ending : w.off;
+    case "failed": return w.failed;
+    case "stalled": return w.stalled;
+    case "lost": return w.lost;
+    case "unknown": return w.unknown;
+    default: return w.preparing;
+  }
+}
