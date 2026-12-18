@@ -626,6 +626,28 @@ class RemoteScriptTest(unittest.TestCase):
             self.assertNotIn(HF_TOKEN, json.dumps(argv))
         self.assertNotIn(HF_TOKEN, r.stdout + r.stderr)
 
+    def _process(self, pid, environ):
+        """A process for the helper's environment scan, which reads $KLASSIFY_ROOTFS/proc in the tests."""
+        d = os.path.join(self.rootfs, "proc", str(pid))
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "environ"), "wb") as f:
+            f.write(environ)
+
+    def test_download_finds_the_token_in_another_processs_environment(self):
+        self._process(4242, b"PATH=/usr/bin\0HF_TOKEN=" + HF_TOKEN.encode() + b"\0LANG=C\0")
+        self._process(4243, b"PATH=/usr/bin\0")
+        r = self._download()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("token_left=1", r.stdout.splitlines())
+        self.assertNotIn("token_cleared=1", r.stdout.splitlines())
+        self.assertNotIn(HF_TOKEN, r.stdout + r.stderr)
+
+    def test_download_passes_when_no_other_process_holds_the_token(self):
+        self._process(4242, b"PATH=/usr/bin\0LANG=C\0")
+        r = self._download()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("token_cleared=1", r.stdout.splitlines())
+
     def test_download_reports_a_token_left_behind(self):
         r = self._download(leak=True)
         self.assertEqual(r.returncode, 3, r.stderr)

@@ -172,11 +172,11 @@ token_left() {
   if [ "$n" -gt 0 ]; then
     token_in_files "${chunk[@]}" && return 0
   fi
-  # the environment of every other process
+  # the environment of every other process (under ROOTFS in the tests, so a runner's own processes never decide them)
   chunk=()
-  for f in /proc/[0-9]*/environ; do
+  for f in "$ROOTFS"/proc/[0-9]*/environ; do
     [ -r "$f" ] || continue
-    [ "$f" = "/proc/$$/environ" ] && continue
+    [ "$f" = "$ROOTFS/proc/$$/environ" ] && continue
     chunk+=("$f")
   done
   if [ "${#chunk[@]}" -gt 0 ]; then
