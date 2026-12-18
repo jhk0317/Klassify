@@ -1,7 +1,8 @@
 // What the renderer may ask of main. Keys flow in (to the keychain and the engine), never back out.
+import { randomBytes } from "crypto";
 import type { IpcMain } from "electron";
 
-export const ALLOWED_PATHS = ["/v1/health", "/v1/endpoints", "/v1/experiments", "/v1/probes", "/v1/models/list", "/v1/sets", "/v1/batches", "/v1/results", "/v1/sandbox", "/v1/agentdojo"];
+export const ALLOWED_PATHS = ["/v1/health", "/v1/endpoints", "/v1/experiments", "/v1/probes", "/v1/models/list", "/v1/sets", "/v1/batches", "/v1/results", "/v1/sandbox", "/v1/agentdojo", "/v1/lambda"];
 export const RENDERER_SECRETS = ["openrouter", "lambda", "huggingface"] as const;
 const DOCKER_GUIDE_URL = "https://docs.docker.com/get-started/get-docker/";
 const METHODS = new Set(["GET", "POST", "DELETE"]);
@@ -14,6 +15,8 @@ export interface Deps {
   dataDir: string;
   openPath(p: string): Promise<string>;
   openExternal(url: string): Promise<void>;
+  /** Test seam for the one-second wait in lambdaStart. */
+  sleep?(ms: number): Promise<void>;
 }
 
 export interface ConnectInput {
@@ -22,6 +25,17 @@ export interface ConnectInput {
   base_url?: string;
   model: string;
   key?: string;
+}
+
+export interface LambdaStartInput {
+  repo: string;
+  revision: string;
+  max_model_len: number;
+  tool_call_parser: string | null;
+  parser_auto: boolean;
+  reasoning_parser: string | null;
+  instance_type: string;
+  region: string;
 }
 
 function allowed(method: string, path: string): boolean {
@@ -53,8 +67,35 @@ export function createHandlers(d: Deps) {
       const probe = ok(await d.engine("POST", "/v1/probes", { endpoint_id: endpoint.id }));
       return { endpoint, probe };
     },
+    /** Makes the endpoint, keeps its vLLM key in the keychain (made here, once, never sent to the renderer), starts the
+     *  serving. The key is in no return value and no message. */
+    async lambdaStart(input: LambdaStartInput) {
+      const { instance_type, region, ...model } = input;
+      const endpoint = ok(await d.engine("POST", "/v1/lambda/endpoints", model)) as { id: string };
+      const name = `endpoint:${endpoint.id}`;
+      if (!d.secrets.has(name)) d.secrets.set(name, randomBytes(32).toString("hex"));
+      ok(await d.engine("PUT", `/v1/secrets/${name}`, { value: d.secrets.get(name) }));
+      const res = await d.engine("POST", "/v1/lambda/servings", { endpoint_id: endpoint.id, instance_type, region, purpose: "connect" });
+      if (res.status === 409 && (res.json as { error?: string } | null)?.error === "serving_live") {
+        let serving = (res.json as { serving?: unknown }).serving ?? null;
+        if (serving === null) {
+          // The engine is between reserving the launch and writing its row: look once more.
+          await (d.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))))(1000);
+          const status = ok(await d.engine("GET", "/v1/lambda")) as { servings?: Array<{ endpoint_id?: string }> };
+          serving = status.servings?.find((s) => s.endpoint_id === endpoint.id) ?? null;
+        }
+        return { endpoint, serving };
+      }
+      return { endpoint, serving: ok(res) };
+    },
     async secretsSet(name: string, value: string | null) {
       if (!(RENDERER_SECRETS as readonly string[]).includes(name)) throw new Error("forbidden_secret");
+      if (name === "lambda") {
+        // The engine may refuse (an instance is billing): then the keychain stays as it was.
+        ok(await d.engine("PUT", `/v1/secrets/${name}`, { value: value || null }));
+        d.secrets.set(name, value || null);
+        return;
+      }
       d.secrets.set(name, value || null);
       ok(await d.engine("PUT", `/v1/secrets/${name}`, { value: value || null }));
     },
@@ -78,6 +119,7 @@ export type Handlers = ReturnType<typeof createHandlers>;
 export function registerIpc(ipcMain: IpcMain, h: Handlers, getState: () => unknown): void {
   ipcMain.handle("engine:request", (_e, method: string, path: string, body?: unknown) => h.engineRequest(method, path, body));
   ipcMain.handle("endpoints:connect", (_e, input: ConnectInput) => h.endpointsConnect(input));
+  ipcMain.handle("lambda:start", (_e, input: LambdaStartInput) => h.lambdaStart(input));
   ipcMain.handle("secrets:set", (_e, name: string, value: string | null) => h.secretsSet(name, value));
   ipcMain.handle("secrets:status", () => h.secretsStatus());
   ipcMain.handle("app:dataDir", () => h.dataDir());

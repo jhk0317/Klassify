@@ -10,9 +10,21 @@ export interface ConnectInput {
   key?: string;
 }
 
+export interface LambdaStartInput {
+  repo: string;
+  revision: string;
+  max_model_len: number;
+  tool_call_parser: string | null;
+  parser_auto: boolean;
+  reasoning_parser: string | null;
+  instance_type: string;
+  region: string;
+}
+
 export interface KlassBridge {
   api(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; json: any }>;
   connectEndpoint(input: ConnectInput): Promise<{ endpoint: any; probe: any }>;
+  lambdaStart(input: LambdaStartInput): Promise<{ endpoint: any; serving: any }>;
   setSecret(name: RendererSecret, value: string | null): Promise<void>;
   secretStatus(): Promise<Record<RendererSecret, boolean>>;
   dataDir(): Promise<string>;
