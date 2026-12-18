@@ -7,6 +7,7 @@ it returns the wrapper's path (tests point KLASS_SSH at it). `edit(state_path, f
 It understands the three commands the engine sends:
   sudo -n bash /home/ubuntu/klassify/remote.sh <step> <args>  -> prints steps[step]["out"], exits steps[step]["code"]
   mkdir -p /home/ubuntu/klassify && cat > .../remote.sh        -> reads the script from stdin (step "upload")
+  bash -c '... docker logs klassify-vllm ...' (key on stdin) -> step "log_key_count": prints the count it is given ("0")
   cat > /dev/null  with -L 127.0.0.1:P:127.0.0.1:8000          -> serves tests/fake_vllm.py on P until stdin ends, or
                                                                    until drop_tunnels turns true (then exit 255)
 State keys (DEFAULTS below):
@@ -48,6 +49,7 @@ DEFAULT_STEPS = {
     "vllm_info": {"out": "image_digest=sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56\nrunning=1\n"},
     "vllm_log": {"out": "INFO: Application startup complete.\n"},
     "upload": {"out": ""},
+    "log_key_count": {"out": "0\n"},
 }
 DEFAULTS = {
     "steps": {},
@@ -176,6 +178,8 @@ def main(state_path, argv):
         step = shlex.split(match.group(1))[0]
     elif command.startswith("mkdir -p /home/ubuntu/klassify && cat >"):
         step = "upload"
+    elif "docker logs klassify-vllm" in command:  # the live test's count of the server key in the container log
+        step = "log_key_count"
     elif forward:
         step = "tunnel"
     stdin = b"" if step == "tunnel" else sys.stdin.buffer.read()

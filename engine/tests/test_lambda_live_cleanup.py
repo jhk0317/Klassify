@@ -6,12 +6,18 @@ test alone does) or reaches a network.
 """
 import contextlib
 import io
+import json
 import os
+import signal
 import tempfile
 import time
 import unittest
+from unittest import mock
 
-from klass_app.lambda_api import LambdaClient
+from klass_app import lambda_manager
+from klass_app.lambda_api import LambdaClient, LambdaError
+from klass_app.appstore import AppStore
+from klass_app.server import Context
 from tests import lambda_live
 from tests.lambda_fakes import HF_TOKEN, LAMBDA_KEY, VLLM_KEY, LambdaFakes
 
@@ -30,6 +36,14 @@ class CleanupBase(unittest.TestCase):
         self.addCleanup(self.fakes.close)
         self.client = LambdaClient(LAMBDA_KEY)
 
+    def watchdog_hours(self):
+        """The Lambda watchdog setting the run left in its data folder."""
+        app = AppStore(os.path.join(self.tmp, "live", "data", "app.db"))
+        try:
+            return app.lambda_settings()["watchdog_hours"]
+        finally:
+            app.close()
+
     def launch(self, tags):
         return self.client.launch(region="us-west-1", instance_type="gpu_1x_a6000", ssh_key_name="k", name="n",
                                   tags=tags, user_data="")
@@ -47,11 +61,18 @@ class RunLiveCleanupTest(CleanupBase):
         self.assertEqual(self.fakes.instances(), {})
         self.assertEqual(out["terminated"], [out["instance_id"]])
         self.assertTrue(out["probe"]["ok"])
-        self.assertEqual(out["batch"]["errors"], 0)
+        self.assertEqual(out["batch"]["failures"], 0)
         self.assertEqual(out["batch"]["rows"], 6)
         self.assertGreater(out["batch"]["runs"], 6)
         self.assertEqual(out["servings"], 1)
-        self.assertTrue(out["reattached"])
+        self.assertIs(out["reattached"], True)
+        self.assertIs(out["tag_listed"], True)
+        self.assertEqual(out["vllm_key_log_matches"], 0)
+        calls = self.fakes.step_calls("log_key_count")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["stdin_len"], 33)  # the 32-character key and a newline, by stdin
+        self.assertTrue(all(c["stdin_sha256"] for c in calls))
+        self.assertEqual(self.watchdog_hours(), 6)
         self.assertIs(out["gated_download"]["token_cleared"], True)
         self.assertEqual(len(self.fakes.step_calls("vllm_start")), 1)
         self.assertEqual((out["gpu"], out["instance_type"], out["region"]), ("A6000", "gpu_1x_a6000", "us-west-1"))
@@ -75,6 +96,160 @@ class RunLiveCleanupTest(CleanupBase):
         self.assertLess(time.monotonic() - started, 60)
         self.assertEqual(len([c for c in self.fakes.lambda_calls() if c["path"] == "/instance-operations/launch"]), 1)
         self.assertEqual(self.fakes.instances(), {})
+
+
+class RunLiveMoreTest(CleanupBase):
+    def test_the_key_count_is_an_int_or_none(self):
+        self.fakes.set_step("log_key_count", out="3\n")
+        self.assertEqual(self.run_live()["vllm_key_log_matches"], 3)
+        self.fakes.set_step("log_key_count", out="", code=3, err="no container")
+        self.assertIsNone(self.run_live()["vllm_key_log_matches"])
+
+    def test_a_failed_run_records_codes_and_numbers_from_every_serving(self):
+        self.fakes.set_step("vllm_start", code=1, err="boom 203.0.113.9")
+        record_dir = os.path.join(self.tmp, "record")
+        with self.assertRaises(lambda_live.LiveFailure):
+            self.run_live(record_dir=record_dir)
+        files = os.listdir(record_dir)
+        self.assertEqual(len(files), 1)
+        with open(os.path.join(record_dir, files[0]), encoding="utf-8") as f:
+            text = f.read()
+        rec = json.loads(text)
+        self.assertEqual(rec["outcome"], "fail: LiveFailure")
+        self.assertEqual(rec["failure_code"], "vllm_failed")
+        row = rec["serving_rows"][0]
+        self.assertEqual((row["status"], row["step"], row["step_name"], row["reason"]),
+                         ("failed", 6, "vllm", "vllm_failed"))
+        self.assertEqual(row["gpus"], 1)
+        self.assertEqual(row["driver"], "580.65.06")
+        self.assertEqual([s["name"] for s in row["steps"] if s["status"] == "done"],
+                         ["launch", "boot", "ssh", "prepare", "download"])
+        self.assertTrue(all(s["seconds"] is not None for s in row["steps"] if s["status"] == "done"))
+        for bad in ("203.0.113.", "fake-instance", "boom", LAMBDA_KEY, "ssh-ed25519"):
+            self.assertNotIn(bad, text)
+
+    def test_an_interrupt_inside_close_still_terminates(self):
+        real = Context.close
+
+        def close(ctx):
+            real(ctx)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(Context, "close", close):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_live()
+        self.assertEqual(self.fakes.instances(), {})
+
+    def test_a_launch_still_in_flight_is_found_by_its_tag(self):
+        self.fakes.edit_lambda(lambda s: s["delays"].update({"/instance-operations/launch": 6}))
+        old = lambda_manager.JOIN_WAIT
+        lambda_manager.JOIN_WAIT = 0.2
+        self.addCleanup(setattr, lambda_manager, "JOIN_WAIT", old)
+        with self.assertRaises(lambda_live.DeadlineExceeded):
+            self.run_live(deadline=4, inflight_wait=30)
+        self.assertEqual(len([c for c in self.fakes.lambda_calls() if c["path"] == "/instance-operations/launch"]), 1)
+        self.assertEqual(self.fakes.instances(), {})
+
+    def test_a_run_whose_reattach_fails_fails_fast(self):
+        def broken(ctx, serving_id, endpoint_id, dl):
+            raise lambda_live.LiveFailure("the serving is failed at step 6 (vllm), reason vllm_failed", "vllm_failed")
+
+        with mock.patch.object(lambda_live, "_reattached", broken):
+            with self.assertRaises(lambda_live.LiveFailure):
+                self.run_live()
+        self.assertEqual(self.fakes.instances(), {})
+
+
+class SignalTest(unittest.TestCase):
+    def test_sigterm_and_sighup_raise_system_exit_until_restored(self):
+        restore = lambda_live.exit_on_signals()
+        try:
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                with self.assertRaises(SystemExit):
+                    os.kill(os.getpid(), sig)
+                    time.sleep(1)
+        finally:
+            restore()
+        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
+    def test_sigint_is_ignored_inside_the_shield_and_restored(self):
+        before = signal.getsignal(signal.SIGINT)
+        with lambda_live.sigint_ignored():
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.1)  # no KeyboardInterrupt
+            self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+        self.assertEqual(signal.getsignal(signal.SIGINT), before)
+
+
+class ClassifyTest(unittest.TestCase):
+    def result(self, status="done", verdict="PASS", error=None):
+        return {"status": status, "verdict": verdict, "error": error, "attempts": 1}
+
+    def test_a_parser_miss_is_not_a_connection_error(self):
+        out = lambda_live.classify_batch([self.result(verdict="ERROR", error="server_config: parser_miss"),
+                                          self.result(verdict="ERROR", error="HTTP 400: bad request"),
+                                          self.result()])
+        self.assertEqual((out["errors"], out["failures"]), (2, 0))
+        self.assertEqual(out["by_class"], {"http_4xx": 1, "parser_miss": 1})
+
+    def test_connection_errors_and_runs_not_done_are_failures(self):
+        out = lambda_live.classify_batch([self.result(verdict="ERROR", error="EndpointUnavailable: lambda_not_ready"),
+                                          self.result(verdict="ERROR", error="URLError: Connection refused"),
+                                          self.result(status="running", verdict=None)])
+        self.assertEqual((out["errors"], out["connection_errors"], out["not_done"], out["failures"]), (2, 2, 1, 3))
+        self.assertNotIn("refused", json.dumps(out))  # classes and numbers only
+
+
+class PickTypeTest(unittest.TestCase):
+    class Client:
+        def __init__(self, types):
+            self.types = types
+
+        def instance_types(self):
+            return self.types
+
+    def t(self, name, price, regions=("us-west-1",)):
+        return {"name": name, "price_cents_per_hour": price, "regions": list(regions)}
+
+    def test_a_missing_price_is_never_the_cheapest(self):
+        got = lambda_live.pick_type(self.Client([self.t("gpu_1x_a6000", None), self.t("gpu_1x_a10", 129)]))
+        self.assertEqual(got["name"], "gpu_1x_a10")
+
+    def test_no_priced_type_with_stock_is_no_stock(self):
+        with self.assertRaises(lambda_live.NoStock):
+            lambda_live.pick_type(self.Client([self.t("gpu_1x_a6000", None), self.t("gpu_1x_a10", 129, ())]))
+
+
+class RecordTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="klass-live-record-")
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.join(tmp.name, "rec")
+
+    def test_each_attempt_has_its_own_file_without_secrets(self):
+        result = {"outcome": "pass", "region": "us-west-1", "instance_id": "fake-instance-0011", "ip": "203.0.113.5",
+                  "probe": {"ok": True, "status": "done", "passed": 9, "total": 9, "seconds": 3.0},
+                  "terminated": ["fake-instance-0011"]}
+        a = lambda_live._write_record(self.dir, result, ["s3cret-value"])
+        b = lambda_live._write_record(self.dir, result, ["s3cret-value"])
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(os.listdir(self.dir)), 2)
+        with open(a, encoding="utf-8") as f:
+            text = f.read()
+        for bad in ("fake-instance", "203.0.113.", "s3cret-value"):
+            self.assertNotIn(bad, text)
+        rec = json.loads(text)
+        self.assertEqual((rec["outcome"], rec["region"], rec["terminated"], rec["probe"]["passed"]),
+                         ("pass", "us-west-1", 1, 9))
+
+    def test_a_secret_in_the_record_skips_the_write_and_says_so(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            path = lambda_live._write_record(self.dir, {"outcome": "pass", "region": "s3cret-value"}, ["s3cret-value"])
+        self.assertIsNone(path)
+        self.assertFalse(os.path.exists(self.dir) and os.listdir(self.dir))
+        self.assertIn("not written", err.getvalue())
+        self.assertNotIn("s3cret-value", err.getvalue())
 
 
 class CleanupTest(CleanupBase):
@@ -105,6 +280,32 @@ class CleanupTest(CleanupBase):
         self.client.instance = instance
         self.assertEqual(lambda_live.cleanup(self.client, INSTALL, [], wait=5, poll=0.05), [iid])
         self.assertGreaterEqual(len(calls), 3)
+
+    def test_a_terminate_that_fails_once_is_sent_again(self):
+        iid = self.launch({"klassify-install": INSTALL})
+        real, calls = self.client.terminate, []
+
+        def terminate(ids):
+            calls.append(list(ids))
+            if len(calls) == 1:
+                raise LambdaError("unreachable")
+            return real(ids)
+        self.client.terminate = terminate
+        self.assertEqual(lambda_live.cleanup(self.client, INSTALL, [], wait=5, poll=0.05, resend=0.1), [iid])
+        self.assertGreaterEqual(len(calls), 2)
+
+    def test_a_failed_listing_is_retried(self):
+        iid = self.launch({"klassify-install": INSTALL})
+        real, calls = self.client.instances, []
+
+        def instances():
+            calls.append(1)
+            if len(calls) == 1:
+                raise LambdaError("unreachable")
+            return real()
+        self.client.instances = instances
+        self.assertEqual(lambda_live.cleanup(self.client, INSTALL, [], wait=5, poll=0.05), [iid])
+        self.assertEqual(self.fakes.instances(), {})
 
     def test_cleanup_never_raises(self):
         iid = self.launch({"klassify-install": INSTALL})
