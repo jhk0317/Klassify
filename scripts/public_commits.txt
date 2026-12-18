@@ -1,0 +1,5 @@
+# Commits whose author and committer addresses check_public.py accepts, one full hash per line.
+# List a commit here only when its owner published the address; the check then skips that commit's identity only.
+# README edits made on github.com on 2026-12-18, before the account's address was hidden.
+9af793712f934efb29930cf05148ab6a70711fb7
+123214913ab769e68c5dd39a164a3d8f7a781cff

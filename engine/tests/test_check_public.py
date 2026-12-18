@@ -149,6 +149,30 @@ class CheckPublicTest(unittest.TestCase):
         self.write("scripts/public_emails.txt", (who + "\n").encode())
         self.assertEqual(self.kinds(), ["author"])
 
+    def test_listed_commit_keeps_its_published_identity(self):
+        who = "dev" + "@" + "mail.test"
+        self.write("x.txt", b"x\n")
+        self.commit("web edit", email=who)
+        head = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(self.kinds(), ["author"])
+        self.write("scripts/public_commits.txt", ("# web edits\n" + head.upper() + "  # README\n").encode())
+        self.commit("list")
+        self.assertEqual(cp.scan(self.repo), [])
+        self.write("y.txt", b"y\n")
+        self.commit("another", email=who)
+        found = cp.scan(self.repo)
+        self.assertEqual([f.kind for f in found], ["author"])
+        self.assertNotEqual(found[0].where, head[:12])
+
+    def test_public_commits_take_full_hashes_only(self):
+        who = "dev" + "@" + "mail.test"
+        self.write("x.txt", b"x\n")
+        self.commit("web edit", email=who)
+        head = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.write("scripts/public_commits.txt", (head[:12] + "\n" + head[:39] + "\n").encode())
+        self.commit("list")
+        self.assertEqual(self.kinds(), ["author"])
+
     def test_emails(self):
         self.write("a.txt", ("bob" + "@" + "gmail.com\n").encode())
         self.commit("bad")

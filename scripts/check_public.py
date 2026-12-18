@@ -21,6 +21,7 @@ NOREPLY = "@users.noreply.github.com"
 # GitHub commits web-interface merges and pull-request test merges under this address.
 GITHUB_WEB = "noreply@github.com"
 PUBLIC_EMAILS = "scripts/public_emails.txt"
+PUBLIC_COMMITS = "scripts/public_commits.txt"
 REQUIRED = ("LICENSE", "LICENSE-DATA", "NOTICE")
 LICENSE_FILES = ("LICENSE", "LICENSE-DATA")
 ALLOWED_ADDRESSES = ("klassmate@gmail.com", GITHUB_WEB)
@@ -117,6 +118,16 @@ def _listed_emails(repo):
     return frozenset(line for line in lines if line and not line.startswith("#"))
 
 
+def _listed_commits(repo):
+    """Full commit hashes listed in scripts/public_commits.txt at HEAD, lowercased: commits whose author and committer
+    addresses the owner published, so the addresses are accepted on those commits only and never written out again.
+
+    Blank lines and # comments are ignored; anything but a full 40-hex hash is ignored; a missing file is an empty list."""
+    raw = _git(repo, "show", "HEAD:" + PUBLIC_COMMITS, check=False).decode("utf-8", "replace")
+    lines = (line.split("#", 1)[0].strip().lower() for line in raw.splitlines())
+    return frozenset(line for line in lines if re.fullmatch(r"[0-9a-f]{40}", line))
+
+
 def _identity_allowed(address, listed):
     address = address.lower()
     return address.endswith(NOREPLY) or address == GITHUB_WEB or address in listed
@@ -171,9 +182,12 @@ def scan(repo, tree_only=False):
         add("missing", "engine/ENGINE_SOURCE.json", "no packed_sets")
 
     if not tree_only:
+        known = _listed_commits(repo)
         emails = _git(repo, "log", "--all", "--format=%H %ae %ce").decode("utf-8", "replace")
         for line in emails.splitlines():
             commit, *addrs = line.split(" ")
+            if commit.lower() in known:
+                continue
             for addr in addrs:
                 if not _identity_allowed(addr, listed):
                     add("author", commit[:12], addr)
