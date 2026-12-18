@@ -43,7 +43,14 @@ def _default_sampling(call_method):
     return list((entry or {}).get("default_sampling_models", []))
 
 
+def is_lambda(endpoint):
+    """A Lambda endpoint's URL names its config, not an address; only the Lambda manager can resolve it."""
+    return (endpoint.get("base_url") or "").startswith("lambda://")
+
+
 def provider_for(endpoint, key, openrouter_key, *, timeout):
+    if is_lambda(endpoint):
+        raise EndpointError("lambda_unresolved")
     method, model = endpoint["call_method"], endpoint["model"]
     if method == "openrouter":
         if not openrouter_key:
@@ -60,6 +67,8 @@ def provider_for(endpoint, key, openrouter_key, *, timeout):
 
 def list_models(call_method, base_url, key, openrouter_key):
     """[{"id", "context_length"}] the endpoint offers; context_length is None when the server does not say."""
+    if (base_url or "").startswith("lambda://"):
+        raise EndpointError("lambda_unresolved")
     if call_method == "openrouter":
         catalog = openrouter_catalog(providers=vendors(), env={"OPENROUTER_KEY": openrouter_key or ""})
         return sorted(({"id": m["id"], "context_length": m.get("context_length")} for m in catalog.values()

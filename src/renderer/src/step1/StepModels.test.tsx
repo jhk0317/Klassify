@@ -218,18 +218,21 @@ describe("StepModels", () => {
     render(<StepModels experimentId="exp_x" pollMs={5} />);
     fireEvent.click(await screen.findByRole("tab", { name: "Hugging Face에서 서빙" }));
     expect(await screen.findByText("Lambda 키가 없어 지금은 쓸 수 없습니다.")).toBeInTheDocument();
-    expect(screen.getByText("이 기능은 다음 버전에서 열립니다.")).toBeInTheDocument();
+    expect(screen.queryByText("이 기능은 다음 버전에서 열립니다.")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("저장소 이름")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("주소")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "설정에서 넣기" }));
     expect(window.location.hash).toBe("#/settings");
   });
 
-  it("with a Lambda key, Hugging Face serving only says it opens in the next version", async () => {
+  it("with a Lambda key, Hugging Face serving asks for a repository", async () => {
     setup({ probes: [] });
     (window.klass.secretStatus as ReturnType<typeof vi.fn>).mockResolvedValue({ openrouter: false, lambda: true, huggingface: false });
     render(<StepModels experimentId="exp_x" pollMs={5} />);
     fireEvent.click(await screen.findByRole("tab", { name: "Hugging Face에서 서빙" }));
-    expect(await screen.findByText("이 기능은 다음 버전에서 열립니다.")).toBeInTheDocument();
+    expect(await screen.findByLabelText("저장소 이름")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "점검" })).toBeInTheDocument();
+    expect(screen.queryByText("이 기능은 다음 버전에서 열립니다.")).not.toBeInTheDocument();
     expect(screen.queryByText("Lambda 키가 없어 지금은 쓸 수 없습니다.")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "API로 연결" }));
     expect(screen.getByLabelText("주소")).toBeInTheDocument();
@@ -290,5 +293,42 @@ describe("StepModels", () => {
     for (const t of ["공식 조건", "temperature 0", "최대 16단계", "시도 1회"]) {
       expect(await screen.findByText(t)).toBeInTheDocument();
     }
+  });
+
+  describe("Lambda models", () => {
+    const lam = (over: Record<string, unknown> = {}) => ({
+      ...EP, id: "ep_l", label: "tiny-chat", model: "acme/tiny-chat", accepted_with_failure: false, probe: null, ran: false,
+      lambda: { repo: "acme/tiny-chat", revision: "989aa79c", vllm_version: "0.34.0", tool_call_parser: "hermes", parser_auto: true,
+        reasoning_parser: null, dtype: "bfloat16", max_model_len: 32768, max_model_len_reduced: false, quantization: null,
+        state: "ready", gpu: "A6000", price_cents_per_hour: 80, idle_ends_at: null, prep_seconds: 675, median_seconds: 2, ...over },
+    });
+
+    it("ModelColumn shows Lambda price and state", async () => {
+      setup({ probes: [], expModels: () => [lam()] });
+      render(<StepModels experimentId="exp_x" pollMs={5} />);
+      expect(await screen.findByText("Lambda A6000 시간당 $0.80")).toBeInTheDocument();
+      expect(screen.getByText("켜짐")).toBeInTheDocument();
+    });
+
+    it("says each state in the words of the billing pill", async () => {
+      const ends = new Date(Date.now() + 9 * 60_000 + 30_000).toISOString();
+      for (const [over, word] of [
+        [{ state: "preparing" }, "준비 중"], [{ state: "idle", idle_ends_at: ends }, "쉬는 중(10분 뒤 종료)"],
+        [{ state: "lost" }, "연결 끊김"], [{ state: "failed" }, "실패"],
+        [{ state: "off", gpu: null, price_cents_per_hour: null }, "꺼짐"],
+      ] as Array<[Record<string, unknown>, string]>) {
+        setup({ probes: [], expModels: () => [lam(over)] });
+        const r = render(<StepModels experimentId="exp_x" pollMs={5} />);
+        expect(await screen.findByText(word)).toBeInTheDocument();
+        r.unmount();
+      }
+    });
+
+    it("an off model shows only Lambda and the state", async () => {
+      setup({ probes: [], expModels: () => [lam({ state: "off", gpu: null, price_cents_per_hour: null })] });
+      render(<StepModels experimentId="exp_x" pollMs={5} />);
+      expect(await screen.findByText("Lambda")).toBeInTheDocument();
+      expect(screen.getByText("꺼짐")).toBeInTheDocument();
+    });
   });
 });

@@ -64,6 +64,30 @@ class ScorecardTest(ScorecardBase):
         self.assertEqual(len(m["batches"]), 1)
         self.assertEqual(scorecard_view.full(self.ctx.store), 757)
 
+    def test_lambda_model_carries_its_server_and_gpus(self):
+        exp, eps = self.experiment("m")
+        config = {"repo": "owner/model", "revision": "a" * 40, "vllm_version": "0.34.0", "image_digest": "sha256:" + "b" * 64,
+                  "dtype": "bfloat16", "max_model_len": 30000, "max_model_len_reduced": True, "gpu_memory_utilization": 0.9,
+                  "tool_call_parser": "hermes", "parser_auto": True, "reasoning_parser": None,
+                  "generation_config": {"mode": "auto", "defaults": {}}, "quantization": None, "weights_bytes": 3,
+                  "download_bytes": 3, "tensor_heads": 12, "kv_bytes_per_token": 1, "max_context": 32768,
+                  "token_needed": False}
+        lam = self.ctx.app.add_lambda_endpoint(config)
+        self.ctx.app.add_model(exp, lam["id"])
+        self.store(exp, eps + [lam["id"]], [(record("DPI-0001", "attack", "attack"), 1)])
+        first = self.ctx.app.batches(exp)[0]["batch_id"]
+        servings = {lam["id"]: [{"serving_id": "sv_1", "gpu": "A6000"}, {"serving_id": "sv_2", "gpu": "A10"},
+                                {"serving_id": "sv_3", "gpu": "A6000"}]}
+        self.ctx.store.update_batch(first, spec={**self.ctx.store.batch(first)["spec"], "app": {"servings": servings}})
+        self.finish(exp)
+        got = self.build(exp)
+        by_id = {m["endpoint_id"]: m for m in got["models"]}
+        self.assertNotIn("serving", by_id[eps[0]])
+        self.assertEqual(by_id[lam["id"]]["serving"],
+                         {"vllm_version": "0.34.0", "tool_call_parser": "hermes", "parser_auto": True, "dtype": "bfloat16",
+                          "revision": "a" * 40, "max_model_len": 30000, "max_model_len_reduced": True,
+                          "gpus": ["A6000", "A10"]})
+
     def test_failed_run_counts_as_error(self):
         exp, eps = self.experiment("m")
         rows = [r for r in every_arm(self.ctx.store) if r[0] == "DPI-0002"][:2]

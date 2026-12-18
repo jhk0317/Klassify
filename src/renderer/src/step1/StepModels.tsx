@@ -121,7 +121,7 @@ export function StepModels({ experimentId, pollMs = 1000, onChange }: { experime
           <PageHead title={c.title} lead={c.lead} />
           <Segmented mode="tablist" options={TABS} value={tab} onChange={setTab} label={c.tabsLabel} />
         </div>
-        {tab === "hf" ? <HfPanel /> : <ConnectForm busy={running} onConnect={connect} />}
+        {tab === "hf" ? <HfPanel onProbe={follow} /> : <ConnectForm busy={running} onConnect={connect} />}
         {error && <p className="sig" role="alert">{error}</p>}
         {active && (
           <ProbePanel

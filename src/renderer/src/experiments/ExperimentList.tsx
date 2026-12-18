@@ -5,6 +5,7 @@ import { navigate } from "../routes";
 import { Button } from "../ui/Button";
 import { FormField } from "../ui/FormField";
 import { PageHead } from "../ui/PageHead";
+import { LambdaNotices } from "./LambdaNotices";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("ko-KR", { month: "long", day: "numeric" });
 
@@ -47,6 +48,7 @@ export function ExperimentList() {
   return (
     <main className="page">
       <PageHead title={c.title} lead={empty ? undefined : c.lead} actions={empty || creating ? undefined : newButton} />
+      <LambdaNotices />
       {form}
       {empty ? (
         <section className="panel exp-empty" aria-labelledby="exp-empty-h">

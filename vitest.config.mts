@@ -9,7 +9,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "jsdom",
-    include: ["src/**/*.test.{ts,tsx}"],
+    include: ["src/**/*.test.{ts,tsx}", "e2e/**/*.unit.test.ts"], // e2e/*.unit.test.ts: the e2e helpers' own tests
     setupFiles: ["src/renderer/src/test-setup.ts"],
   },
 });

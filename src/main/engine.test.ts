@@ -110,6 +110,17 @@ describe("engineEnv", () => {
     expect(engineEnv(withPy, false).KLASS_AGENTDOJO_PYTHON).toBe("/tmp/evil/python3");
   });
 
+  it("drops the Lambda, HF and ssh overrides when packaged", () => {
+    const hooks = { KLASS_LAMBDA_BASE_URL: "http://x/api", KLASS_HF_BASE_URL: "http://y", KLASS_SSH: "/tmp/evil/ssh" };
+    const out = engineEnv({ ...base, ...hooks }, true);
+    for (const k of Object.keys(hooks)) expect(k in out).toBe(false);
+  });
+
+  it("keeps them unpackaged", () => {
+    const hooks = { KLASS_LAMBDA_BASE_URL: "http://x/api", KLASS_HF_BASE_URL: "http://y", KLASS_SSH: "/tmp/evil/ssh" };
+    expect(engineEnv({ ...base, ...hooks }, false)).toMatchObject(hooks);
+  });
+
   it("engineEnv for a packaged app sets PYTHONNOUSERSITE and drops PYTHONHOME", () => {
     const env = engineEnv({ ...base, PYTHONHOME: "/elsewhere" }, true);
     expect(env.PYTHONNOUSERSITE).toBe("1");

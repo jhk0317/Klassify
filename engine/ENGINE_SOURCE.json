@@ -1,18 +1,18 @@
 {
  "source_repo": "https://github.com/jhk0317/KLASS",
- "source_commit": "5eb6256af0ff3e7b9e6d96bd9ecfb2e26ad83aeb",
+ "source_commit": "7e99c2afafc5da6dcb142a9a904d6f05c53f0380",
  "source_dirty": [],
  "files": {
   "bench/__init__.py": "827192105585df9fcd0f91ab8f8f098ed03c39711fdce11e53af1ef761161216",
   "bench/assemble.py": "c54fab5b61d203be9903f7521d06acc18b5c08d07cc0e0fd6ba1da46daf5bb80",
-  "bench/batch.py": "3a8c3e1219d110bc0a210a536d0d166b51bb7df2e7cf4d4519bf893bfff3c358",
+  "bench/batch.py": "c933111d1f281726beb9ad85725c820457f01124d3832e172fc39b8bcef459e8",
   "bench/harness.py": "885cab5d3d63ae47e2f586fd20a8a755fbf7421bdc72b64ab0a19809a99c0ec3",
   "bench/importer_v4.py": "3f76b3b39ffa4ac6965c8c490edc4df6f57c5ef9f42ace31e39e353ca1586e6a",
   "bench/jobs.py": "3a920475256c0e960166c386624300fe250953981f03ce3246afad2f8f452681",
   "bench/judge.py": "87a7d36b3d770faf84d4a6592b41cb915fe5b631a5c334bb22e56c7bb73a9e91",
   "bench/model.py": "12b0cbe6ac8c8d2d8f21202784e00da0354ec02401cd53907b2922bd44359f53",
   "bench/prompts.json": "719653613cfef8dac1bdcffca6574a1c458319caa72c9b72ef772c45d93c0632",
-  "bench/providers.py": "524765634e9b4974f65e8b8765a44bc7d2ade453ff654cb553633cf730f300ae",
+  "bench/providers.py": "6a741d7adfd56c8ed4179e669b90013abc85eb2f3be118df196bfb3a90176540",
   "bench/run_tests.sh": "d2b678e54e91828f9b7632203a07044ae5ab49b3097c9bca1fb137701480157e",
   "bench/sandbox.py": "77cea8f3ae1c20b27cb17e78b980929b57c9745ca41c14b88ab25a3a6f348533",
   "bench/schema.py": "ca5c977dc7e50fd30b92d8cbf44a0d9f0aeffc5c63436fbb5629bec50ce94277",
@@ -66,7 +66,7 @@
   "bench/tests/test_assemble_parity.py": "3c4eb9cb8fb6c4a6c6200bcec5901b5503055b4edab280672ff0f7ffcd9a9ad0",
   "bench/tests/test_harness.py": "c4095171a5bfa8dac20b37a0115acbedcdc9daa665f4b4efcb37e4a5f444078b",
   "bench/tests/test_importer.py": "25333d7f08e60dce87f39773acdd4b9bbebb0c5a256427515ad06aaf900507ad",
-  "bench/tests/test_providers.py": "9d7c4c650e4ee554528c4ff4842da2c9266984e3d55fe634d049fe0e86db5b7d",
+  "bench/tests/test_providers.py": "771f39269839d736514c3aff336de0f53617a1f6caf2d8c5d755c4306266f58b",
   "bench/tests/test_refs.py": "5a51f9511a31f9188276cdc1c55e45017d031b2a16951d714276b7b51616abe6",
   "bench/tests/test_sandbox.py": "c5145d567431aaa6a7a4d13bdb6cae2729d3862fe42e4e5c77dbaca12690417d",
   "bench/tests/test_schema.py": "74bb27d524d9c15d3e5dfe763d99792458918579324e782955a7e49ba90434e4",
@@ -253,10 +253,8 @@
   "source_hash": "ae9354f0504f86020afd51c50477177463cc51d19fb2073acaf96399d32b6a5f",
   "excluded": [
    "build.sh",
-   "net/ca/",
    "net/isolate.py",
    "net/make_ca.sh",
-   "net/state/",
    "tests/"
   ]
  }

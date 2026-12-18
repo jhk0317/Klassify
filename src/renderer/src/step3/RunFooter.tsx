@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, controlBatch, type BatchAction, type RunView } from "../api";
 import ko from "../copy/ko";
+import { dollars, money } from "../lambda/money";
 import { Button } from "../ui/Button";
 
 const r = ko.run;
 
-export const money = (n: number) => `$${n.toFixed(2)}`;
 export function duration(seconds: number): string {
   const mins = Math.max(1, Math.round(seconds / 60));
   if (mins < 60) return r.minutes(mins);
@@ -23,6 +23,8 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
   const { progress, spend } = run;
   const active = run.status === "queued" || run.status === "running";
   const paused = run.status === "paused";
+  // Waiting behind a GPU hold, it goes back to the queue by itself: it can be paused, never resumed ahead (M6).
+  const waitingTurn = paused && run.note_code === "lambda_queue";
   const confirming = asking && (active || paused);
 
   // The prompt does not outlive a run that is neither going nor paused, and does not come back when the status turns
@@ -49,7 +51,8 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
     try {
       await controlBatch(run.batch_id ?? "", action);
     } catch (e) {
-      setFailed(action === "resume" && e instanceof ApiError && e.code === "docker_off" ? r.dockerOff : ko.errors.generic);
+      const code = action === "resume" && e instanceof ApiError ? e.code : null;
+      setFailed(code === "docker_off" ? r.dockerOff : code === "gpu_turn" ? ko.lambda.reasons.gpu_turn : ko.errors.generic);
     }
     setAsking(false);
     setBusy(false);
@@ -74,6 +77,7 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
           {" "}<span className="cap">{`${r.judge} ${money(spend.judge_usd)}`}</span>
           {spend.unpriced.length > 0 && <>{" "}<span className="cap">{r.unpriced}</span></>}
         </span>
+        {run.gpu && <span className="run-cost">{r.lambda.billing(dollars(run.gpu.cents_per_hour), dollars(run.gpu.spent_cents))}</span>}
         {run.unofficial > 0 && <span className="sig small">{r.unofficial(run.unofficial)}</span>}
         <span className="run-foot-actions">
           <span className="small" aria-live="polite">{confirming && r.cancelConfirm(progress.total - progress.done)}</span>
@@ -85,7 +89,7 @@ export function RunFooter({ run, refresh }: { run: RunView; refresh: () => Promi
           ) : (
             (active || paused) && (
               <>
-                {active ? <Button disabled={busy} onClick={() => act("pause")}>{r.pause}</Button> : <Button variant="primary" disabled={busy} onClick={() => act("resume")}>{r.resume}</Button>}
+                {active || waitingTurn ? <Button disabled={busy} onClick={() => act("pause")}>{r.pause}</Button> : <Button variant="primary" disabled={busy} onClick={() => act("resume")}>{r.resume}</Button>}
                 <Button ref={trigger} disabled={busy} onClick={() => ask(true)}>{r.cancel}</Button>
               </>
             )

@@ -7,7 +7,8 @@ A file is a problem when its sha256 (as is, LF- or CRLF-normalised) is a packed-
 from engine/ENGINE_SOURCE.json (tools_v*.json excluded, as in check_public), when it equals the
 plaintext seed engine/data/bench-4.3.1.db (which must exist), or when a path segment ends in _set or is named
 bench-4.3.1.db. A bundle is also a problem when it lacks the sandbox executor files the app runs (REQUIRED_SANDBOX)
-or the AgentDojo runner and its lock (REQUIRED_AGENTDOJO), or holds a sandbox CA key (sandbox-ca.key), an
+or the AgentDojo runner and its lock (REQUIRED_AGENTDOJO), or lacks the Lambda remote helper (REQUIRED_HELPER, which must
+equal the source's), or holds a test fake (FAKE_NAMES), or holds a sandbox CA key (sandbox-ca.key), an
 .executor_secret or a sandbox/net/state folder. Anything that cannot be checked (no manifest, unreadable file) is an
 error, never clean.
 """
@@ -22,7 +23,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SEED_DB = "bench-4.3.1.db"
 REQUIRED_SANDBOX = ("engine/sandbox/executor.py", "engine/sandbox/net/perrun.py", "engine/sandbox/image/ca/Dockerfile")
 REQUIRED_AGENTDOJO = ("engine/agentdojo_runner/runner.py", "engine/agentdojo_runner/agentdojo-0.1.35.lock")
+REQUIRED_HELPER = "engine/klass_app/lambda_remote.sh"
+HELPER_SOURCE = ("klass_app", "lambda_remote.sh")  # under the engine dir
+FAKE_NAMES = ("fake_ssh.py", "fake_lambda_api.py", "fake_hf.py", "fake_vllm.py")
 FORBIDDEN_NAMES = {"sandbox-ca.key": "sandbox CA key", ".executor_secret": "executor secret"}
+FORBIDDEN_NAMES.update({n: "test fake" for n in FAKE_NAMES})
 
 
 class BundleCheckError(Exception):
@@ -62,6 +67,12 @@ def scan_bundle(app_path, engine_dir, seed_path=None):
     except OSError as e:
         raise BundleCheckError("cannot read the plaintext seed %s (build it with npm run engine:seed): %s" % (seed_path, e))
 
+    try:
+        with open(os.path.join(engine_dir, *HELPER_SOURCE), "rb") as f:
+            helper_hash = _sha(f.read())
+    except OSError as e:
+        raise BundleCheckError("cannot read the remote helper source in %s: %s" % (engine_dir, e))
+
     problems = []
 
     def walk_error(e):
@@ -95,6 +106,18 @@ def scan_bundle(app_path, engine_dir, seed_path=None):
     for d, _dirs, _files in os.walk(app_path, onerror=walk_error):
         present.update(rel for rel in required if os.path.isfile(os.path.join(d, *rel.split("/"))))
     problems.extend("%s\tmissing from the bundle" % rel for rel in required if rel not in present)
+    helper_paths = [os.path.join(d, *REQUIRED_HELPER.split("/")) for d, _dirs, _files in os.walk(app_path, onerror=walk_error)]
+    found = [p for p in helper_paths if os.path.isfile(p)]
+    if not found:
+        problems.append("%s\tmissing from the bundle" % REQUIRED_HELPER)
+    for path in found:
+        try:
+            with open(path, "rb") as f:
+                same = _sha(f.read()) == helper_hash
+        except OSError as e:
+            raise BundleCheckError("cannot read %s: %s" % (path, e))
+        if not same:
+            problems.append("%s\tdiffers from the source" % REQUIRED_HELPER)
     return sorted(problems)
 
 

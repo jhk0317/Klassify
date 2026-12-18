@@ -525,4 +525,131 @@ describe("StepRun", () => {
       expect(screen.getByText("Docker가 꺼져 있습니다. 켠 뒤 다시 누르세요.")).toBeInTheDocument();
     });
   });
+
+  describe("Lambda", () => {
+    const prepOf = (over: Record<string, unknown> = {}) => ({ endpoint_id: "e1", label: "모델A", serving_id: "sv_1", state: "downloading", step: 5, reason: null, ...over });
+    const lam = (code: string | null, prep: unknown[] = [], over: Partial<RunView> = {}) =>
+      view({ status: "paused", note_code: code, note: "x", ...({ lambda_prep: prep, gpu: null } as object), ...over });
+    const count = (h: { calls: Array<[string, string]> }, method: string, path: string) => h.calls.filter((c) => c[0] === method && c[1] === path).length;
+
+    it("StepRun shows the GPU prep banner", async () => {
+      const h = await mount(lam("lambda_prep", [prepOf()]), (m, path) => (path === "/v1/lambda/servings/sv_1" ? { status: 200, json: { serving: {} } } : null));
+      const banner = screen.getByText(/GPU 준비 중 단계 5\/7 가중치 내려받기/);
+      expect(banner).not.toHaveClass("sig");
+      expect(screen.queryByText(/GPU 서버에 닿지 않아/)).toBeNull();
+      await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: "중단" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(count(h, "DELETE", "/v1/lambda/servings/sv_1")).toBe(1);
+    });
+
+    it("a serving that has not started shows step 1, and none yet shows no step with no stop", async () => {
+      await mount(lam("lambda_prep", [prepOf({ step: 0, state: "launching" }), prepOf({ endpoint_id: "e2", label: "모델B", serving_id: null, state: null, step: null })]));
+      expect(screen.getByText(/모델A: GPU 준비 중 단계 1\/7 인스턴스 만들기/)).toBeInTheDocument();
+      const plain = screen.getByText("모델B: GPU 준비 중");
+      expect(within(plain).queryByRole("button")).toBeNull();
+    });
+
+    it("StepRun lambda notes", async () => {
+      const h = await mount(lam("lambda_paused"));
+      expect(screen.getByText("GPU 서버에 닿지 않아 멈췄습니다. 다시 연결되면 이어서 돌립니다.")).not.toHaveClass("sig"); // it asks nothing of the person
+      h.set(lam("lambda_gone"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      const note = screen.getByText(/인스턴스가 종료돼 있습니다\. 같은 설정으로 다시 띄우면 이어서 돌립니다\./);
+      expect(note).toHaveClass("sig");
+      await act(async () => { fireEvent.click(within(note).getByRole("button", { name: "다시 띄우기" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(count(h, "POST", "/v1/batches/b1/resume")).toBe(1);
+    });
+
+    it("shows no banner for a user-paused batch with an idle entry, nor for a lost entry under lambda_paused", async () => {
+      const h = await mount(lam(null, [prepOf({ serving_id: null, state: null, step: null })]));
+      expect(screen.queryByText(/GPU 준비 중/)).toBeNull();
+      h.set(lam("lambda_paused", [prepOf({ state: "lost", step: 7 })]));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(screen.getByText(/GPU 서버에 닿지 않아/)).toBeInTheDocument();
+      expect(screen.queryByText(/GPU 준비 중/)).toBeNull();
+    });
+
+    it("decides per entry under lambda_prep_failed: the table for one, the step banner for the other, each labelled", async () => {
+      await mount(lam("lambda_prep_failed", [
+        prepOf({ state: null, step: null, serving_id: null, reason: "no_capacity" }),
+        prepOf({ endpoint_id: "e2", label: "모델B", serving_id: "sv_2" }),
+      ]), (m, path) => types(m, path));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText(/모델A: 이 지역에 지금 남은 GPU가 없습니다/)).toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: "gpu_1x_a6000" })).toBeInTheDocument();
+      expect(screen.getByText(/모델B: GPU 준비 중 단계 5\/7 가중치 내려받기/)).toBeInTheDocument();
+      expect(screen.queryByText("알 수 없는 오류입니다.")).toBeNull();
+    });
+
+    it("lambda_prep_failed with only an ending entry and no reason still offers 다시 띄우기", async () => {
+      const h = await mount(lam("lambda_prep_failed", [prepOf({ state: "terminating", step: 7, reason: null })],
+        { note: "The GPU server could not be prepared: ending" }));
+      expect(screen.getByText(/이전 GPU 서버가 아직 꺼지지 않아 새로 띄우지 못했습니다\. 잠시 뒤 다시 누르세요\./)).toHaveClass("sig");
+      expect(screen.queryByText(/GPU 준비 중/)).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "다시 띄우기" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(count(h, "POST", "/v1/batches/b1/resume")).toBe(1);
+    });
+
+    it("lambda_queue is a plain note", async () => {
+      await mount(lam("lambda_queue"));
+      expect(screen.getByText("앞의 배치가 GPU 서버를 준비하고 있어 기다립니다.")).not.toHaveClass("sig");
+    });
+
+    it("a batch waiting its GPU turn offers 일시정지, not 이어서 돌리기 (M6)", async () => {
+      const h = await mount(lam("lambda_queue"));
+      expect(screen.queryByRole("button", { name: "이어서 돌리기" })).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "일시정지" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(count(h, "POST", "/v1/batches/b1/pause")).toBe(1);
+      expect(count(h, "POST", "/v1/batches/b1/resume")).toBe(0);
+    });
+
+    it("resume answered 409 gpu_turn says why (M6)", async () => {
+      await mount(lam("lambda_paused"), (m, path) => (path.endsWith("/resume") ? { status: 409, json: { error: "gpu_turn" } } : null));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "이어서 돌리기" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText("앞의 배치가 GPU 서버를 준비하는 동안은 이어서 돌릴 수 없습니다.")).toBeInTheDocument();
+    });
+
+    const TYPES = { types: [{ name: "gpu_1x_a6000", description: "", gpu: "A6000", gpus: 1, gpu_memory_gb: 48, bf16: true, arch: "ampere",
+      price_cents_per_hour: 80, regions: ["us-west-1"], fit: "fits", why: null, prep_seconds: 600, default: true }], fetched_at: "t" };
+    const types = (m: string, path: string) => (path === "/v1/lambda/types?endpoint_id=e1" ? { status: 200, json: TYPES } : null);
+
+    it("StepRun offers the GPU table when the same GPU is out of stock", async () => {
+      const h = await mount(lam("lambda_prep_failed", [prepOf({ state: null, step: null, serving_id: null, reason: "no_capacity" })]), (m, path) =>
+        types(m, path) ?? (path === "/v1/lambda/servings" ? { status: 201, json: {} } : null));
+      expect(screen.getByText("이 지역에 지금 남은 GPU가 없습니다. 다른 지역이나 종류를 고르세요.")).toHaveClass("sig");
+      expect(screen.queryByText(/GPU 준비 중 단계/)).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByRole("radio", { name: "gpu_1x_a6000" })).toBeChecked();
+      expect(count(h, "GET", "/v1/lambda/types?endpoint_id=e1")).toBeGreaterThan(0);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "띄우고 확인" })); await vi.advanceTimersByTimeAsync(0); });
+      const post = h.api.mock.calls.find((c) => c[1] === "/v1/lambda/servings");
+      expect((post as unknown[] | undefined)?.[2]).toEqual({ endpoint_id: "e1", instance_type: "gpu_1x_a6000", region: "us-west-1", purpose: "batch" });
+      expect(count(h, "POST", "/v1/batches/b1/resume")).toBe(0); // the engine carries the batch on by itself
+    });
+
+    it("a stalled serving is stopped and then the batch resumes", async () => {
+      const h = await mount(lam("lambda_prep_failed", [prepOf({ state: "stalled", reason: "stalled" })]));
+      expect(screen.getByText("인스턴스가 제때 켜지지 않았습니다. 요금이 계속될 수 있으니 종료하세요.")).toBeInTheDocument();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "종료하고 다시 띄우기" })); await vi.advanceTimersByTimeAsync(0); });
+      const order = h.calls.map((c) => `${c[0]} ${c[1]}`).filter((c) => /servings\/sv_1|resume/.test(c));
+      expect(order).toEqual(["DELETE /v1/lambda/servings/sv_1", "POST /v1/batches/b1/resume"]);
+    });
+
+    it("any other reason is shown with 다시 띄우기, which resumes", async () => {
+      const h = await mount(lam("lambda_prep_failed", [prepOf({ state: "failed", reason: "vllm_failed" })]));
+      expect(screen.getByText("vLLM이 시작되지 않았습니다.")).toHaveClass("sig");
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "다시 띄우기" })); await vi.advanceTimersByTimeAsync(0); });
+      expect(count(h, "POST", "/v1/batches/b1/resume")).toBe(1);
+      expect(count(h, "DELETE", "/v1/lambda/servings/sv_1")).toBe(0);
+    });
+
+    it("RunFooter shows GPU billing", async () => {
+      await mount(view({ ...({ lambda_prep: [], gpu: { cents_per_hour: 109, spent_cents: 52.4 } } as object) }));
+      expect(screen.getByText("GPU 과금 시간당 $1.09 지금까지 약 $0.52")).toBeInTheDocument();
+    });
+
+    it("RunFooter shows no GPU billing without a GPU", async () => {
+      await mount(view());
+      expect(screen.queryByText(/GPU 과금/)).toBeNull();
+    });
+  });
 });

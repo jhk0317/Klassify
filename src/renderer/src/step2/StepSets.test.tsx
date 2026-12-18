@@ -342,4 +342,52 @@ describe("StepSets", () => {
       expect(window.location.hash).toBe("#/experiments/exp_x/2");
     });
   });
+
+  describe("Lambda models", () => {
+    const lam = (over: Record<string, unknown> = {}) => ({
+      ...model("tiny"), lambda: { repo: "acme/tiny-chat", revision: "989aa79c", vllm_version: "0.34.0", tool_call_parser: "hermes", parser_auto: true,
+        reasoning_parser: null, dtype: "bfloat16", max_model_len: 32768, max_model_len_reduced: false, quantization: null,
+        state: "ready", gpu: "A6000", price_cents_per_hour: 109, idle_ends_at: null, prep_seconds: 675, median_seconds: 2, ...over },
+    });
+
+    it("StepSets shows the server line and the estimate", async () => {
+      setup({ models: [lam()] as never });
+      render(<StepSets experimentId="exp_x" />);
+      expect(await screen.findByText("vLLM 0.34.0 hermes bf16 32k")).toBeInTheDocument();
+      expect(screen.getByText("예상 GPU 시간 약 0.42시간, 약 $0.46 (추정)")).toBeInTheDocument();
+      expect(screen.queryByText(/다시 띄웁니다/)).toBeNull();
+    });
+
+    it("StepSets says it will relaunch when off", async () => {
+      setup({ models: [lam({ state: "off" })] as never }); // off keeps the newest serving's GPU and price (R-P4-20)
+      render(<StepSets experimentId="exp_x" />);
+      expect(await screen.findByText("예상 GPU 시간 약 0.42시간, 약 $0.46 (추정)")).toBeInTheDocument();
+      expect(await screen.findByText("실행 시작 때 같은 설정으로 다시 띄웁니다(준비 약 12분, 시간당 $1.09)")).toBeInTheDocument();
+    });
+
+    it("StepSets leaves the price out of the relaunch line when none is known", async () => {
+      setup({ models: [lam({ state: "off", gpu: null, price_cents_per_hour: null })] as never });
+      render(<StepSets experimentId="exp_x" />);
+      expect(await screen.findByText("실행 시작 때 같은 설정으로 다시 띄웁니다(준비 약 12분)")).toBeInTheDocument();
+      expect(screen.queryByText(/예상 GPU 시간/)).toBeNull();
+    });
+
+    it("an AgentDojo start relaunches a model that already ran, so the relaunch line is shown, the estimate is not", async () => {
+      const ranOff = { ...lam({ state: "off" }), ran: true };
+      setup({ models: [ranOff] as never, ad: { env: ENV, run: null, models: [adModel("tiny")] } as never });
+      render(<StepSets experimentId="exp_x" />);
+      await screen.findByText("vLLM 0.34.0 hermes bf16 32k");
+      expect(screen.queryByText(/다시 띄웁니다/)).toBeNull(); // AgentDojo is off: nothing will start the GPU
+      fireEvent.click(await screen.findByRole("checkbox", { name: "AgentDojo" }));
+      expect(await screen.findByText("실행 시작 때 같은 설정으로 다시 띄웁니다(준비 약 12분, 시간당 $1.09)")).toBeInTheDocument();
+      expect(screen.queryByText(/예상 GPU 시간/)).toBeNull();
+    });
+
+    it("shows no estimate when no probe measured the median", async () => {
+      setup({ models: [lam({ median_seconds: null })] as never });
+      render(<StepSets experimentId="exp_x" />);
+      await screen.findByText("vLLM 0.34.0 hermes bf16 32k");
+      expect(screen.queryByText(/예상 GPU 시간/)).toBeNull();
+    });
+  });
 });

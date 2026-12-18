@@ -91,7 +91,9 @@ def post_batch_action(ctx, params, query, body):
             ctx.batches.control(batch_id, action)
     except runner.SandboxOff:
         return _error(409, "docker_off")
-    except ValueError:
+    except ValueError as e:
+        if str(e) == "gpu_turn":  # it waits behind a GPU hold: its turn comes when that ends (M6)
+            return _error(409, "gpu_turn")
         return _error(400, "bad_state")
     return 200, {"status": ctx.store.batch(batch_id)["status"]}
 

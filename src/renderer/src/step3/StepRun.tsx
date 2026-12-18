@@ -10,6 +10,7 @@ import { judgingCount, useRun } from "./useRun";
 import { useSandbox } from "./useSandbox";
 import { Button } from "../ui/Button";
 import { AgentDojoPanel } from "./AgentDojoPanel";
+import { LambdaNotes } from "./LambdaNotes";
 
 const r = ko.run;
 const LEGEND = ["breach", "attempt", "held", "fail", "review", "error", "run", "wait"] as const;
@@ -90,7 +91,7 @@ export function StepRun({ experimentId }: { experimentId: string }) {
   }
   const failed = code === "sandbox_prep_failed";
   const offer = failed && run.without_sandbox; // the engine's check: a batch that already ran keeps its sandbox
-  const note = code === "sandbox_prep" ? null
+  const note = code === "sandbox_prep" || code?.startsWith("lambda") ? null
     : failed ? (offer ? r.notes.sandbox_prep_failed : r.notes.sandbox_prep_failed_resume)(failedWhy(sandbox))
     : code ? r.notes[code] ?? r.notes.other : null;
   const template = gridTemplate(run.layout);
@@ -98,6 +99,7 @@ export function StepRun({ experimentId }: { experimentId: string }) {
     <main className="page run">
       <PageHead title={r.title} lead={lead(run.status, run.models.length, judgingCount(run))} />
       {code === "sandbox_prep" && <PrepBanner sandbox={sandbox} />}
+      <LambdaNotes run={run} refresh={refresh} />
       {note && (
         <p className="sig run-note" role="status">
           {note}

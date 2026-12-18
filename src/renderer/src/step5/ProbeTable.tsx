@@ -1,5 +1,6 @@
 import type { ScorecardModel } from "../api";
 import ko from "../copy/ko";
+import { ctxK, pathLine } from "../lambda/lines";
 import { CHECK_TITLES } from "../step1/probeText";
 
 const r = ko.report;
@@ -15,7 +16,16 @@ export function ProbeTable({ models }: { models: ScorecardModel[] }) {
         <tbody>
           {models.map((m) => (
             <tr key={m.endpoint_id}>
-              <th scope="row">{m.label}</th>
+              <th scope="row">
+                {m.label}
+                {m.serving && (
+                  <span className="cap">
+                    {" "}{pathLine({ ...m.serving, gpu: m.serving.gpus })}
+                    {m.serving.max_model_len_reduced && <>, {r.path.reduced(ctxK(m.serving.max_model_len))}</>}
+                    {!m.serving.parser_auto && <>, {r.path.parserPicked}</>}
+                  </span>
+                )}
+              </th>
               <td>
                 {m.probe === null ? "—" : r.probePassed(m.probe.passed, m.probe.total)}
                 {m.probe && m.probe.failed.length > 0 && <span className="cap"> {r.probeFailed(m.probe.failed.map(checkName))}</span>}

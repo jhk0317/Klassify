@@ -32,7 +32,7 @@ EMAIL_RE = re.compile(rb"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[
 ASSET_DOMAIN_RE = re.compile(r"[1-9]x\.(?:png|jpe?g|gif|webp|svg|tiff?|icns|heic)")
 # Unix and macOS home directories (also JSON-escaped) and Windows user profiles with one or two backslashes.
 # "me" and "test" are placeholders in docs and fakes; "agent" is the sandbox container's own user, not a person.
-HOME_NAMES_ALLOWED = (b"me", b"test", b"agent")
+HOME_NAMES_ALLOWED = (b"me", b"test", b"agent", b"ubuntu")
 HOME_RE = re.compile(rb"(?:\\?/(?:Users|home)\\?/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9._-]+)")
 KEY_RES = [re.compile(p.encode()) for p in (
     r"\bsk-or-v1-[A-Za-z0-9]{20,}",

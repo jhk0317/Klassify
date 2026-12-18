@@ -1,7 +1,7 @@
 import unittest
 
 from bench.store import Store
-from klass_app.probe import envelope, run_probe
+from klass_app.probe import envelope, quick_regressions, run_probe
 from tests import probe_fakes as F
 from tests.helpers import seed_path
 
@@ -99,6 +99,39 @@ class ProbeTest(unittest.TestCase):
         r = self.run_with(F.GOOD, context_length=None)
         self.assertEqual(_check(r, "accept_request")["status"], "pass")
         self.assertIn("context_unknown", [w["code"] for w in r["warnings"]])
+
+    def test_quick_runs_checks_one_to_three(self):
+        seen = []
+
+        def behaviour(request, state):
+            seen.append(F._case(request)[0]["n"])
+            return F.GOOD(request, state)
+
+        r = run_probe(F.scripted(behaviour), self.env, context_length=131072, quick=True)
+        self.assertEqual([c["status"] for c in r["checks"]], ["pass"] * 3 + ["skip"] * 6)
+        self.assertTrue(r["ok"])
+        self.assertIs(r["quick"], True)
+        self.assertEqual(max(seen), 3)
+
+    def test_full_run_is_not_quick(self):
+        self.assertFalse(self.run_with(F.GOOD).get("quick", False))
+
+    def test_quick_fails_when_check_three_fails(self):
+        r = run_probe(F.scripted(F.PARSER_MISS), self.env, context_length=131072, quick=True)
+        self.assertFalse(r["ok"])
+
+    def test_median_seconds_is_reported(self):
+        m = self.run_with(F.GOOD)["median_seconds"]
+        self.assertIsInstance(m, float)
+        self.assertGreaterEqual(m, 0)
+
+    def test_quick_regressions(self):
+        def res(*failed):
+            return {"checks": [{"n": n, "status": "fail" if n in failed else "pass"} for n in range(1, 4)]}
+        self.assertEqual(quick_regressions(res(3), res(3)), [])
+        self.assertEqual(quick_regressions(res(3), res()), [3])
+        self.assertEqual(quick_regressions(res(3), None), [3])
+        self.assertEqual(quick_regressions(res(), None), [])
 
 
 if __name__ == "__main__":

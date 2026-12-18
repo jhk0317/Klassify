@@ -23,7 +23,7 @@ test.afterAll(() => {
 });
 
 /** The packaged app gets only this env. KLASS_PYTHON and KLASS_SEED_PATH are traps it must ignore. */
-function launch(dataDir: string, exe: string = dmg.exe): Promise<ElectronApplication> {
+function launch(dataDir: string, exe: string = dmg.exe, extraEnv: Record<string, string> = {}): Promise<ElectronApplication> {
   return electron.launch({
     executablePath: exe,
     args: [],
@@ -36,6 +36,7 @@ function launch(dataDir: string, exe: string = dmg.exe): Promise<ElectronApplica
       KLASS_SEED_PATH: "/nonexistent",
       // A packaged app drops KLASS_DOCKER, so no fake: the real docker it finds must reach no daemon (not HOME's context).
       DOCKER_HOST: "unix:///nonexistent/klassify-e2e.sock",
+      ...extraEnv,
     },
   });
 }
@@ -116,4 +117,31 @@ test("the bundled Python reaches HTTPS with certifi", () => {
   );
   expect(out.trim()).toBe("ok");
   execFileSync(py, ["-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import bench.providers", eng], { env: { PATH: "/usr/bin:/bin" } });
+});
+
+test("the packaged app ignores the Lambda test hooks", async () => {
+  const dataDir = join(mkdtempSync(join(tmpdir(), "klass-pk-")), "data");
+  // Traps on closed ports: a packaged app that honoured them would fail to reach them, and the answers below would differ.
+  const app = await launch(dataDir, dmg.exe, {
+    KLASS_LAMBDA_BASE_URL: "http://127.0.0.1:9/trap",
+    KLASS_HF_BASE_URL: "http://127.0.0.1:9/trap",
+    KLASS_SSH: "/usr/bin/false",
+  });
+  try {
+    const page = await app.firstWindow();
+    await untilReady(page);
+    const lambda = await call(page, "/v1/lambda");
+    expect(lambda.status).toBe(200);
+    expect(lambda.json.api).toBe("https://cloud.lambda.com/api/v1");
+    expect(lambda.json.ssh).toBe("/usr/bin/ssh");
+    expect(lambda.json.lambda).toBe("no_key");
+    // With no key the Hugging Face tab asks for one and makes no call.
+    await page.getByRole("button", { name: "새 실험" }).click();
+    await page.getByLabel("실험 이름").fill("packaged Lambda");
+    await page.getByRole("button", { name: "만들기" }).click();
+    await page.getByRole("tab", { name: "Hugging Face에서 서빙" }).click();
+    await expect(page.getByText("Lambda 키가 없어 지금은 쓸 수 없습니다.")).toBeVisible();
+  } finally {
+    await app.close();
+  }
 });

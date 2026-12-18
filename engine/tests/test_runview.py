@@ -203,6 +203,7 @@ class RollupTest(RunViewBase):
         self.assertEqual(v["spend"], {"model_usd": 0, "judge_usd": 0, "unpriced": []})
         self.assertEqual(len(v["layout"]), 5)
         self.assertEqual(v["models"][0]["cells"], {})
+        self.assertEqual((v["lambda_prep"], v["gpu"]), ([], None))
 
     def test_progress_counts_the_latest_batch_only(self):
         exp, eps = self.experiment("m")
@@ -211,6 +212,7 @@ class RollupTest(RunViewBase):
                               run("DPI-0005", status="cancelled")], status="paused", created=5)
         v = self.view(exp)
         self.assertEqual((v["status"], v["progress"]), ("paused", {"done": 2, "total": 4}))  # a cancelled run is not a finished one
+        self.assertEqual((v["lambda_prep"], v["gpu"]), ([], None))  # no Lambda model: nothing to prepare, no GPU billing
 
     def test_spend_sums_model_and_judge_costs_and_lists_unpriced_models(self):
         exp, eps = self.experiment("priced", "free")
@@ -262,10 +264,18 @@ class RollupTest(RunViewBase):
                  ("Paused: the batch has spent $5.00", "other"), (RESTARTED, "other"), ("Set x no longer exists.", "other"),
                  (runner.SANDBOX_PREP, "sandbox_prep"), (runner.SANDBOX_PREP_FAILED + "network", "sandbox_prep_failed"),
                  (runner.SANDBOX_PREP_FAILED + "the executor was stopped by signal 9", "sandbox_prep_failed"),
-                 (runner.SANDBOX_LOST, "sandbox_lost"), (None, None), ("", None)]
+                 (runner.SANDBOX_LOST, "sandbox_lost"), (None, None), ("", None),
+                 (runner.LAMBDA_PREP, "lambda_prep"), (runner.LAMBDA_PREP_FAILED + "no_capacity", "lambda_prep_failed"),
+                 (runner.LAMBDA_PREP_FAILED + "stalled", "lambda_prep_failed"), (runner.LAMBDA_PAUSED, "lambda_paused"),
+                 (runner.LAMBDA_GONE, "lambda_gone"), (runner.LAMBDA_QUEUE, "lambda_queue"),
+                 ("Paused: ProviderError: HTTP 401 from http://127.0.0.1:41000: bad", "key_rejected")]
         self.assertEqual((runner.SANDBOX_PREP, runner.SANDBOX_PREP_FAILED, runner.SANDBOX_LOST),
                          ("Preparing the sandbox before this batch starts.", "The sandbox could not be prepared: ",
                           "Paused: Docker or the sandbox stopped answering."))
+        self.assertEqual((runner.LAMBDA_PREP, runner.LAMBDA_PREP_FAILED, runner.LAMBDA_PAUSED, runner.LAMBDA_GONE),
+                         ("Preparing the GPU server before this batch goes on.", "The GPU server could not be prepared: ",
+                          "Paused: the GPU server stopped answering.", "Paused: the GPU instance is gone."))
+        self.assertEqual(runner.LAMBDA_QUEUE, "Waiting: the batch ahead is preparing its GPU server.")
         exp, eps = self.experiment("m")
         for i, (note, code) in enumerate(cases):
             self.batch(exp, eps, [run()], status="paused", note=note, created=i)

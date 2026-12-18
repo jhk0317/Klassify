@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, getAgentDojo, getExperiment, getSet, startAgentDojo, startBatch, type AdSuite, type AgentDojoView, type Experiment, type SetSummary } from "../api";
 import { AD_SUITES } from "../agentdojo/format";
 import ko from "../copy/ko";
+import { dollars, serverLine } from "../lambda/lines";
 import { navigate } from "../routes";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -9,6 +10,7 @@ import { Fact } from "../ui/Fact";
 import { Mark } from "../ui/Mark";
 import { PageHead } from "../ui/PageHead";
 import { AgentDojoBlock } from "./AgentDojoBlock";
+import { estimate } from "./lambdaEstimate";
 
 const s = ko.sets;
 
@@ -79,6 +81,8 @@ export function StepSets({ experimentId }: { experimentId: string }) {
   const all = codes.every((c) => checked.has(c));
   const picked = set.harms.filter((h) => checked.has(h.code));
   const keyMissing = hasKey === false;
+  const runs = picked.reduce((n, h) => n + h.cases, 0); // the cases the set will run for each model: every arm of the picked harms
+  const lambdaModels = models.filter((m) => m.lambda);
   const adLocked = ad?.run != null;
   const adUnavailable = ad?.env.state === "unavailable";
   const adActive = ad != null && (adLocked || (adOn && !adUnavailable));
@@ -151,6 +155,20 @@ export function StepSets({ experimentId }: { experimentId: string }) {
               {s.conditions(set.conditions.temperature, set.conditions.max_steps, set.conditions.trials)}
             </Fact>
             <Fact label={s.labels.sandbox}>{set.sandbox.mode === "absent" ? s.sandboxNone : set.sandbox.mode === "ready" ? s.sandboxReady(set.sandbox.docker_version ?? "") : set.sandbox.images_ready ? s.sandboxStarting : s.sandboxPrepare}</Fact>
+            {lambdaModels.map((m) => {
+              const l = m.lambda!;
+              const cph = l.price_cents_per_hour;
+              const est = !m.ran && cph !== null ? estimate({ median_seconds: l.median_seconds, runs, cents_per_hour: cph }) : null;
+              return (
+                <Fact key={m.id} label={m.label}>
+                  {serverLine(l)}
+                  {est && <span className="cap sets-hint">{s.lambda.estimate(est.hours, dollars(est.dollars * 100))}</span>}
+                  {l.state === "off" && (!m.ran || (adToStart && (ad?.models ?? []).some((a) => a.endpoint_id === m.id && !a.removed && !a.excluded && a.status === "none"))) && (
+                    <span className="cap sets-hint">{s.lambda.relaunch(Math.ceil(l.prep_seconds / 60), cph === null ? null : dollars(cph))}</span>
+                  )}
+                </Fact>
+              );
+            })}
           </dl>
         </div>
         {set.sandbox.mode === "absent" && (

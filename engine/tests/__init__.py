@@ -8,6 +8,9 @@ shell's default context, by accident. Sandbox tests install their own fake.
 The AgentDojo environment's base Python is KLASS_AGENTDOJO_PYTHON, set here to a path that does not exist unless
 KLASS_AGENTDOJO_LIVE=1, so no test makes a real venv or reaches PyPI by accident, and an engine these tests start sees
 AgentDojo as unavailable. AgentDojo tests pass their own fake Python (tests/fake_agentdojo_python.py).
+
+Lambda Cloud, Hugging Face and ssh point at dead ends (127.0.0.1:9, a missing ssh) unless KLASS_LAMBDA_LIVE=1, so a
+test that forgets its fake (tests/fake_lambda_api.py) fails on a closed port and never reaches a real service.
 """
 import atexit
 import os
@@ -31,3 +34,8 @@ if not os.environ.get("KLASS_DOCKER") and not LIVE:
 
 if os.environ.get("KLASS_AGENTDOJO_LIVE") != "1":
     os.environ["KLASS_AGENTDOJO_PYTHON"] = "/nonexistent/klassify-tests-python"
+
+if os.environ.get("KLASS_LAMBDA_LIVE") != "1":
+    os.environ["KLASS_LAMBDA_BASE_URL"] = "http://127.0.0.1:9/api/v1"
+    os.environ["KLASS_HF_BASE_URL"] = "http://127.0.0.1:9"
+    os.environ["KLASS_SSH"] = "/nonexistent/klassify-tests-ssh"

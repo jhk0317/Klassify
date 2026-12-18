@@ -43,6 +43,10 @@ export function engineEnv(env: NodeJS.ProcessEnv, packaged: boolean): NodeJS.Pro
     // a packaged app from running a docker binary the environment points at, as with the OpenRouter address above.
     delete out.KLASS_DOCKER;
     delete out.KLASS_AGENTDOJO_PYTHON; // likewise: no Python the environment names stands in for the one AgentDojo is installed with
+    // Likewise the Lambda API, Hugging Face and ssh test hooks: a packaged app talks to the real ones only.
+    delete out.KLASS_LAMBDA_BASE_URL;
+    delete out.KLASS_HF_BASE_URL;
+    delete out.KLASS_SSH;
     delete out.PYTHONHOME; // the bundled Python finds its own library
     out.PYTHONNOUSERSITE = "1"; // and nothing from the user's site-packages
   }

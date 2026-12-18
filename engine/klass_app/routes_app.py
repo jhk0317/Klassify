@@ -4,6 +4,7 @@ from bench.harness import ProviderError
 from .appstore import CALL_METHODS, InUse
 from .endpoints import list_models
 from . import review
+from .routes_lambda import model_info
 from .router import ROUTER
 
 
@@ -14,14 +15,18 @@ def _need(body, key):
 
 
 def with_batch_status(ctx, exp):
-    """The experiment with each batch's status, which only the bench store knows, and its AgentDojo run's id and
-    suites (None without one)."""
+    """The experiment with each batch's status, which only the bench store knows, its AgentDojo run's id and suites
+    (None without one), and each Lambda model's server and serving (`lambda`; the manager is asked with no lock held)."""
     for b in (exp or {}).get("batches", []):
         row = ctx.store.batch(b["batch_id"])
         b["status"] = row["status"] if row else None
     if exp is not None:
         exp.update(review.counts(ctx, exp))
         exp["agentdojo"] = ctx.app.agentdojo_summary(exp["id"])
+        for m in exp["models"]:
+            info = model_info(ctx, m)
+            if info is not None:
+                m["lambda"] = info
     return exp
 
 
@@ -44,6 +49,8 @@ def post_endpoint(ctx, params, query, body):
 def delete_endpoint(ctx, params, query, body):
     if ctx.app.endpoint(params["id"]) is None:
         return 404, {"error": "not_found"}
+    if ctx.app.servings(params["id"], live=True):  # a Lambda server still billing, or not known to be gone
+        return 409, {"error": "serving_live"}
     try:
         ctx.app.delete_endpoint(params["id"])
     except InUse:

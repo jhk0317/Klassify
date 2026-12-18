@@ -33,6 +33,11 @@ REQUIRED = ("engine/sandbox/executor.py", "engine/sandbox/net/perrun.py", "engin
             "engine/agentdojo_runner/runner.py", "engine/agentdojo_runner/agentdojo-0.1.35.lock")
 
 
+HELPER = "engine/klass_app/lambda_remote.sh"
+with open(os.path.join(ENGINE, "klass_app", "lambda_remote.sh"), "rb") as _f:
+    HELPER_BYTES = _f.read()
+
+
 def manifest():
     with open(os.path.join(ENGINE, "ENGINE_SOURCE.json"), encoding="utf-8") as f:
         return json.load(f)
@@ -51,6 +56,7 @@ class CheckBundleTest(unittest.TestCase):
         self.res = os.path.join(self.app, "Contents", "Resources")
         os.makedirs(self.res)
         self.put("engine/klass_app/__main__.py", b"print(1)\n")
+        self.put(HELPER, HELPER_BYTES)
         for rel in REQUIRED:
             self.put(rel, b"# vendored\n")
         self.seed = os.path.join(os.path.dirname(self.app), "fake-seed.db")
@@ -62,6 +68,9 @@ class CheckBundleTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, True)
         with open(os.path.join(d, "ENGINE_SOURCE.json"), "w") as f:
             json.dump({"packed_sets": {"bench/seed/v9/v9_set.zip": {"sha256": "0", "members": members}}}, f)
+        os.makedirs(os.path.join(d, "klass_app"))
+        with open(os.path.join(d, "klass_app", "lambda_remote.sh"), "wb") as f:
+            f.write(HELPER_BYTES)
         return d
 
     def test_missing_seed_is_an_error(self):
@@ -129,6 +138,23 @@ class CheckBundleTest(unittest.TestCase):
         out = []
         self.assertEqual(cb.main([self.app, "--seed", self.seed], out=out.append), 1)
         self.assertIn("engine/agentdojo_runner/agentdojo-0.1.35.lock\tmissing from the bundle", out)
+
+    def test_bundle_needs_the_remote_helper(self):
+        os.remove(os.path.join(self.res, *HELPER.split("/")))
+        self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), [HELPER + "\tmissing from the bundle"])
+        self.put(HELPER, HELPER_BYTES + b"# changed\n")
+        self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), [HELPER + "\tdiffers from the source"])
+        out = []
+        self.assertEqual(cb.main([self.app, "--seed", self.seed], out=out.append), 1)
+        self.assertIn(HELPER + "\tdiffers from the source", out)
+
+    def test_bundle_rejects_test_fakes(self):
+        for name in ("fake_ssh.py", "fake_lambda_api.py", "fake_hf.py", "fake_vllm.py"):
+            rel = "engine/tests/" + name
+            self.put(rel, b"# a test fake\n")
+            self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), ["Contents/Resources/" + rel + "\ttest fake"], name)
+            os.remove(os.path.join(self.res, *rel.split("/")))
+        self.assertEqual(cb.scan_bundle(self.app, ENGINE, seed_path=self.seed), [])
 
     def test_ca_key_is_a_problem(self):
         self.put("engine/sandbox/net/ca/sandbox-ca.key", b"-----BEGIN PRIVATE KEY-----\n")

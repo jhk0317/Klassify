@@ -4,6 +4,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 contextBridge.exposeInMainWorld("klass", {
   api: (method: string, path: string, body?: unknown) => ipcRenderer.invoke("engine:request", method, path, body),
   connectEndpoint: (input: unknown) => ipcRenderer.invoke("endpoints:connect", input),
+  lambdaStart: (input: unknown) => ipcRenderer.invoke("lambda:start", input),
   setSecret: (name: string, value: string | null) => ipcRenderer.invoke("secrets:set", name, value),
   secretStatus: () => ipcRenderer.invoke("secrets:status"),
   dataDir: () => ipcRenderer.invoke("app:dataDir"),

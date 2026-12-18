@@ -1,7 +1,7 @@
 """probe-1 runs in the background: one thread per probe, progress written to the probes row as checks finish."""
 import threading
 
-from .endpoints import EndpointError, list_models, provider_for
+from .endpoints import EndpointError, is_lambda, list_models, provider_for
 from .probe import PROBE_VERSION, envelope, run_probe
 from .router import ROUTER
 
@@ -33,9 +33,19 @@ class ProbeJobs:
             return None
         return next((m["context_length"] for m in models if m["id"] == endpoint["model"]), None)
 
+    def _lambda_target(self, endpoint):
+        """A Lambda endpoint is called at its serving's tunnel, and only while that serving is ready."""
+        manager = self.ctx.lambda_mgr
+        current = manager.current(endpoint["id"]) if manager is not None else None
+        if current is None:
+            raise EndpointError("lambda_not_ready")
+        return dict(endpoint, base_url=current[1])
+
     def _work(self, probe_id, endpoint):
         app = self.ctx.app
         try:
+            if is_lambda(endpoint):
+                endpoint = self._lambda_target(endpoint)
             key = self.ctx.secrets.get(f"endpoint:{endpoint['id']}")
             openrouter_key = self.ctx.secrets.get("openrouter")
             make = lambda timeout: provider_for(endpoint, key, openrouter_key, timeout=timeout)
