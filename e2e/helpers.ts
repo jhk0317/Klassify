@@ -90,28 +90,125 @@ export function editFakeAgentDojo(state: string, change: (st: Record<string, unk
   renameSync(tmp, state);
 }
 
+export interface LambdaFakes { lambdaBase: string; hfBase: string; lambdaState: string }
+
+/** The fake Lambda Cloud API and the fake Hugging Face Hub (engine/tests/fake_lambda_api.py, fake_hf.py), each on its own
+ *  port, as startFake starts the fake model server. `lambdaState` is the Lambda fake's state file (editFakeState changes
+ *  it); `lambdaCalls` and `hfCalls` are the files that hold one JSON line per request. */
+export async function startLambdaFakes(): Promise<LambdaFakes & { lambdaCalls: string; hfCalls: string; stop: () => void }> {
+  const dir = mkdtempSync(join(tmpdir(), "klass-e2e-fakes-"));
+  const lambdaState = join(dir, "lambda-state.json");
+  const hfState = join(dir, "hf-state.json");
+  const lambdaCalls = join(dir, "lambda-calls.jsonl");
+  const hfCalls = join(dir, "hf-calls.jsonl");
+  writeFileSync(lambdaState, JSON.stringify({ calls_file: lambdaCalls }));
+  writeFileSync(hfState, JSON.stringify({ calls_file: hfCalls }));
+  const children: ChildProcess[] = [];
+  const stop = () => children.forEach((c) => c.kill());
+  const start = async (module: string, state: string) => {
+    const child = spawn("python3", ["-m", module, "--state", state, "--port", "0"], { cwd: join(ROOT, "engine"), stdio: ["ignore", "pipe", "inherit"] });
+    children.push(child);
+    return new Promise<number>((resolve, reject) => {
+      child.stdout!.once("data", (c: Buffer) => resolve(JSON.parse(c.toString().split("\n")[0]).port));
+      child.once("exit", (code) => reject(new Error(`${module} exited ${code}`)));
+    });
+  };
+  try {
+    const lambdaPort = await start("tests.fake_lambda_api", lambdaState);
+    const hfPort = await start("tests.fake_hf", hfState);
+    return { lambdaBase: `http://127.0.0.1:${lambdaPort}/api/v1`, hfBase: `http://127.0.0.1:${hfPort}`, lambdaState, lambdaCalls, hfCalls, stop };
+  } catch (e) {
+    stop();
+    throw e;
+  }
+}
+
+/** Changes a fake's JSON state file (the Lambda fake's, the fake ssh's, the fake AgentDojo Python's). The file is
+ *  replaced by a rename, so a request that reads it meanwhile sees the old state or the new one. */
+export function editFakeState(state: string, change: (st: Record<string, any>) => void) {
+  editFakeAgentDojo(state, change);
+}
+
+/** The lines of a fake's calls file, parsed. A missing file is no calls. */
+export function fakeCalls(file: string): Array<Record<string, any>> {
+  try {
+    return readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+
+const FAKE_SSH = join(ROOT, "engine", "tests", "fake_ssh.py");
+const INSTALL_FAKE_SSH = [
+  "import importlib.util, json, sys",
+  "spec = importlib.util.spec_from_file_location('fake_ssh', sys.argv[1])",
+  "fake = importlib.util.module_from_spec(spec)",
+  "spec.loader.exec_module(fake)",
+  "print(fake.install(sys.argv[2], json.loads(sys.argv[3])))",
+].join("\n");
+
+/** Writes the fake `ssh` into dir with the fake's own install() (its state file and an executable wrapper with that state
+ *  baked in, because the engine hands ssh only a few environment variables) and returns both paths. No ssh runs. */
+function installFakeSsh(dir: string): { ssh: string; state: string } {
+  mkdirSync(dir);
+  const ssh = execFileSync("python3", ["-I", "-c", INSTALL_FAKE_SSH, FAKE_SSH, dir, "{}"], { encoding: "utf8" }).trim();
+  return { ssh, state: join(dir, "ssh_state.json") };
+}
+
+/** What launch() installed into a data root, kept there so a relaunch with `root` reuses it. */
+interface Installed { docker: string; dockerState: string; agentdojoPython: string; agentdojoState: string; ssh: string; sshState: string }
+
+/** `app.evaluate` that makes the quit dialog answer `response` at once (0 keep, 1 terminate, 2 cancel). main shows it
+ *  through `dialog.showMessageBox` at call time, so the stub is seen. `quitDialogAsks` says how often it was shown. */
+export async function stubQuitDialog(app: ElectronApplication, response: number) {
+  await app.evaluate(({ dialog }, r) => {
+    (globalThis as any).__quitDialogAsks = 0;
+    dialog.showMessageBox = (async () => {
+      (globalThis as any).__quitDialogAsks++;
+      return { response: r, checkboxChecked: false };
+    }) as never;
+  }, response);
+}
+
+export const quitDialogAsks = (app: ElectronApplication) => app.evaluate(() => (globalThis as any).__quitDialogAsks as number);
+
 /** Starts the app with a temp data dir. `openrouterBase` points the model and judge calls at the fake server. The
  *  engine always gets a fake docker (default: its daemon is stopped), so no test reaches a real Docker daemon whatever
  *  the shell's Docker context; DOCKER_HOST points at no socket in case the fake were ever skipped. It always gets the
  *  fake AgentDojo Python as well (default "ok"), so no test makes a real venv or reaches PyPI; `agentdojoState` is
- *  that fake's state file, for editFakeAgentDojo. */
-export async function launch(opts: { openrouterBase?: boolean; docker?: FakeDocker; agentdojo?: FakeAgentDojo } = {}): Promise<{
-  app: ElectronApplication; page: Page; agentdojoState: string;
+ *  that fake's state file, for editFakeAgentDojo. It always gets a fake `ssh` (KLASS_SSH; `sshState` is its state file,
+ *  for editFakeState), and the Lambda and Hugging Face hooks point at `lambda`'s fakes, or at a closed port when the
+ *  option is absent, so no test reaches Lambda, Hugging Face or a real ssh. `root` reuses a data root (and the fakes
+ *  installed in it) for a relaunch after a close; `docker` and `agentdojo` then do not apply. */
+export async function launch(opts: { openrouterBase?: boolean; docker?: FakeDocker; agentdojo?: FakeAgentDojo; lambda?: LambdaFakes; root?: string } = {}): Promise<{
+  app: ElectronApplication; page: Page; agentdojoState: string; sshState: string; root: string;
 }> {
-  const root = mkdtempSync(join(tmpdir(), "klass-e2e-"));
-  const docker = installFakeDocker(root, opts.docker ?? "stopped");
-  const agentdojo = installFakeAgentDojo(join(root, "agentdojo-python"), opts.agentdojo ?? "ok");
+  const root = opts.root ?? mkdtempSync(join(tmpdir(), "klass-e2e-"));
+  const installedFile = join(root, "e2e-installed.json");
+  let fakes: Installed;
+  if (opts.root) {
+    fakes = JSON.parse(readFileSync(installedFile, "utf8"));
+  } else {
+    const docker = installFakeDocker(root, opts.docker ?? "stopped");
+    const agentdojo = installFakeAgentDojo(join(root, "agentdojo-python"), opts.agentdojo ?? "ok");
+    const ssh = installFakeSsh(join(root, "ssh-fake"));
+    fakes = { docker: docker.docker, dockerState: docker.state, agentdojoPython: agentdojo.python, agentdojoState: agentdojo.state, ssh: ssh.ssh, sshState: ssh.state };
+    writeFileSync(installedFile, JSON.stringify(fakes));
+  }
   const env: Record<string, string | undefined> = {
     ...process.env, KLASS_DATA_DIR: join(root, "data"), KLASS_PYTHON: "python3",
-    KLASS_DOCKER: docker.docker, FAKE_DOCKER_STATE: docker.state, DOCKER_HOST: "unix:///nonexistent/klassify-e2e.sock",
-    KLASS_AGENTDOJO_PYTHON: agentdojo.python,
+    KLASS_DOCKER: fakes.docker, FAKE_DOCKER_STATE: fakes.dockerState, DOCKER_HOST: "unix:///nonexistent/klassify-e2e.sock",
+    KLASS_AGENTDOJO_PYTHON: fakes.agentdojoPython,
+    KLASS_SSH: fakes.ssh,
+    KLASS_LAMBDA_BASE_URL: opts.lambda?.lambdaBase ?? "http://127.0.0.1:9/api/v1",
+    KLASS_HF_BASE_URL: opts.lambda?.hfBase ?? "http://127.0.0.1:9",
   };
   delete env.ELECTRON_RENDERER_URL;
   delete env.DOCKER_CONTEXT;
   if (opts.openrouterBase) env.KLASS_OPENROUTER_BASE_URL = fakeUrl;
   const app = await electron.launch({ args: ["."], cwd: ROOT, env: env as Record<string, string> });
   const page = await app.firstWindow();
-  return { app, page, agentdojoState: agentdojo.state };
+  return { app, page, agentdojoState: fakes.agentdojoState, sshState: fakes.sshState, root };
 }
 
 export async function newExperimentWithModel(page: Page, model: string) {
