@@ -9,11 +9,21 @@ A job's status is queued, running, paused, done, failed or excluded. Its `want` 
 
 The changes made here, each under the store's lock:
   start         a model without jobs: queued (rest) per suite, or excluded per suite with the reason as its note
-  pause         queued, running -> paused, then the scheduler halts the run's children
+  pause         queued, running -> paused, then the scheduler halts the run's children; a job waiting for its GPU
+                server (note lambda) loses the note, so the server's on_ready leaves it paused
   resume        paused, failed -> queued, note and detail cleared, want kept (a failed setup may be transient)
   retry_errors  a job with error rows -> queued, want errors
   finish_job    a clean end -> done, but paused when pairs with no row are left; want rest either way
 The scheduler (ctx.agentdojo) makes the rest: queued -> running at spawn, and paused or failed when a runner stops.
+
+A job on a Lambda endpoint (phase 4) runs on its serving's tunnel URL, read at spawn; with no ready serving the
+scheduler pauses it with note lambda and asks the manager for one. The Lambda manager's callbacks (runner.start_workers)
+move the jobs of one endpoint, across runs; none of these calls the manager:
+  pause_endpoint   the serving stopped answering (lambda) or ended (lambda_gone): queued, running -> paused with the
+                   note, then the scheduler halts their children; on lambda_gone the jobs waiting (lambda) are told too
+  resume_endpoint  the serving is ready: paused with note lambda -> queued, note cleared
+  endpoint_failed  the GPU server could not be prepared: paused with note lambda -> lambda_failed and the reason as its
+                   detail (pre-flight F20); resume, which prepares it again, is the user's
 """
 from __future__ import annotations
 
@@ -25,6 +35,9 @@ from .agentdojo_llm import Excluded, spec_for
 ACTIVE = ("queued", "running")
 STOPPED = ("paused", "failed")  # what resume requeues
 NEEDS_INSTALL = ("none", "stale", "failed")  # env states in which start asks for an install
+NOTE_LAMBDA = "lambda"  # waits for its endpoint's GPU server: being launched or retried, or reconnecting
+NOTE_LAMBDA_GONE = "lambda_gone"  # that server ended: launched again only when the user resumes (F6)
+NOTE_LAMBDA_FAILED = "lambda_failed"  # that server could not be prepared: the user resumes (F20)
 
 
 class Refused(Exception):
@@ -143,14 +156,19 @@ def _not_active(jobs: List[dict]):
 
 def pause(ctx, experiment_id: str):
     """Queued and running jobs become paused, then the scheduler stops the run's children; the pair each was running
-    has no row, so it runs again on resume."""
+    has no row, so it runs again on resume. A job waiting for its GPU server (note lambda) loses the note: it is the
+    user's pause now, which the server's on_ready leaves alone."""
     with ctx.app.lock:
         run = _run(ctx, experiment_id)
-        active = [j for j in ctx.app.agentdojo_jobs(run["run_id"]) if j["status"] in ACTIVE]
-        if not active:
+        jobs = ctx.app.agentdojo_jobs(run["run_id"])
+        active = [j for j in jobs if j["status"] in ACTIVE]
+        waiting = [j for j in jobs if j["status"] == "paused" and j["note"] == NOTE_LAMBDA]
+        if not active and not waiting:
             raise Refused(400, "nothing_to_run")
         for job in active:
             _set(ctx, job, status="paused")
+        for job in waiting:
+            _set(ctx, job, note=None)
     ctx.agentdojo.halt(run["run_id"])  # outside the lock: halt waits for the readers, which write to the store
 
 
@@ -187,6 +205,45 @@ def retry_errors(ctx, experiment_id: str, endpoint_id: Optional[str] = None) -> 
             _set(ctx, job, status="queued", want="errors", note=None, detail=None)
     ctx.agentdojo.wake()
     return sum(errors[(j["endpoint_id"], j["suite"])] for j in picked)
+
+
+# --- one Lambda endpoint's jobs, of every run: the Lambda manager's callbacks (no lock held, never the manager) ------
+def pause_endpoint(ctx, endpoint_id: str, note: str):
+    """The endpoint's serving stopped answering (note lambda: a reconnect follows) or ended (lambda_gone): its queued
+    and running jobs become paused with the note, then the scheduler halts their children, run by run, outside the
+    store's lock (halt waits for the readers, which write to the store). The pair each child was running has no row,
+    so it runs again. On lambda_gone a job that waited for that serving (lambda) gets the note too: nothing launches
+    one again before the user resumes it (F6), so it must not wait for an on_ready."""
+    with ctx.app.lock:
+        jobs = ctx.app.agentdojo_jobs(endpoint_id=endpoint_id)
+        active = [j for j in jobs if j["status"] in ACTIVE]
+        waiting = [j for j in jobs if note != NOTE_LAMBDA and j["status"] == "paused" and j["note"] == NOTE_LAMBDA]
+        for job in active + waiting:
+            _set(ctx, job, status="paused", note=note, detail=None)
+    for run_id in dict.fromkeys(j["run_id"] for j in active):
+        ctx.agentdojo.halt(run_id, endpoint_id)
+
+
+def resume_endpoint(ctx, endpoint_id: str, note: str = NOTE_LAMBDA):
+    """The endpoint's serving is ready: its jobs paused with the note become queued, without it, and the scheduler
+    wakes; their spawn reads the serving's tunnel URL. A job the user paused, or one waiting for the user (lambda_gone,
+    lambda_failed), stays as it is."""
+    with ctx.app.lock:
+        jobs = [j for j in ctx.app.agentdojo_jobs(status="paused", endpoint_id=endpoint_id) if j["note"] == note]
+        for job in jobs:
+            _set(ctx, job, status="queued", note=None, detail=None)
+    if jobs:
+        ctx.agentdojo.wake()
+
+
+def endpoint_failed(ctx, endpoint_id: str, reason: Optional[str]):
+    """The endpoint's GPU server could not be prepared (the manager's on_failed, or demand() refused at spawn): the
+    jobs waiting for it (lambda) get lambda_failed, with the reason code as their detail, and wait for the user's
+    resume, which asks for the server again (F20)."""
+    with ctx.app.lock:
+        for job in ctx.app.agentdojo_jobs(status="paused", endpoint_id=endpoint_id):
+            if job["note"] == NOTE_LAMBDA:
+                _set(ctx, job, note=NOTE_LAMBDA_FAILED, detail=reason or "other")
 
 
 def run_status(ctx, run: dict) -> str:

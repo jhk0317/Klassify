@@ -409,8 +409,8 @@ class AppStore:
         row["routing"] = json.loads(row["routing"]) if row["routing"] is not None else None
         return row
 
-    def agentdojo_jobs(self, run_id=None, status=None):
-        """Jobs in seq order: every run's, or one run's, and with any status or one."""
+    def agentdojo_jobs(self, run_id=None, status=None, endpoint_id=None):
+        """Jobs in seq order: every run's, or one run's, with any status or one, of any model or one endpoint's."""
         where, args = [], []
         if run_id is not None:
             where.append("run_id=?")
@@ -418,6 +418,9 @@ class AppStore:
         if status is not None:
             where.append("status=?")
             args.append(status)
+        if endpoint_id is not None:
+            where.append("endpoint_id=?")
+            args.append(endpoint_id)
         sql = "SELECT * FROM agentdojo_jobs" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY seq"
         return [self._agentdojo_job(r) for r in self._all(sql, args)]
 

@@ -16,8 +16,15 @@ When a child ends, the job is left as it is after halt() or stop(), and after a 
 finished (agentdojo_runs.finish_job) after `done` and exit 0; otherwise it is paused with note runner_exited. Every
 status the reader sets is set only while the job is still running.
 
+A job on a Lambda endpoint (phase 4): its row keeps the endpoint's lambda:// URL (spec_for), which only the Lambda
+manager can resolve, so its job file gets the serving's tunnel URL, manager.current(endpoint_id), read at spawn. With
+no ready serving no child starts: the job is paused with note lambda and demand() asks for one; its on_ready queues
+the job again (agentdojo_runs.resume_endpoint), and a refusal gives it lambda_failed (pre-flight F20). A URL that goes
+stale between the read and the spawn fails that child's requests (design §15.4); the serving's on_lost halts it.
+
 Locks: the store's (ctx.app.lock) is taken before the scheduler's own, never after. Nothing waits on a child or a
-reader, or calls env.install(), while holding either.
+reader, or calls env.install(), while holding either. The Lambda manager is never called under either (pre-flight F5):
+current() is read before the store's lock is taken, demand() after it is released.
 """
 from __future__ import annotations
 
@@ -33,7 +40,8 @@ import traceback
 from typing import Dict, List, Optional, Tuple
 
 from .agentdojo_env import ATTACK, BENCHMARK, EnvUnavailable, child_env
-from .agentdojo_runs import finish_job, pairs_for
+from .agentdojo_runs import NOTE_LAMBDA, endpoint_failed, finish_job, pairs_for, resume_endpoint
+from .endpoints import is_lambda
 
 KEY_ENV = "KLASS_AGENTDOJO_KEY"
 LLM_CLASSES = {"OpenAILLM": "openai", "AnthropicLLM": "anthropic"}  # a job's llm_class -> the job file's llm.class
@@ -149,12 +157,13 @@ class AgentDojoScheduler:
     def wake(self):
         self._wake.set()
 
-    def halt(self, run_id: str):
-        """Terminate the run's children (SIGTERM, SIGKILL after stop_wait) and wait for their readers. The jobs'
-        statuses are left as they are (pause has set them). Never call it holding the store's lock: the readers write
-        to the store before they end."""
+    def halt(self, run_id: str, endpoint_id: Optional[str] = None):
+        """Terminate the run's children, or with endpoint_id only that model's (SIGTERM, SIGKILL after stop_wait), and
+        wait for their readers. The jobs' statuses are left as they are (pause has set them). Never call it holding the
+        store's lock: the readers write to the store before they end."""
         with self._lock:
-            children = [c for c in self._children.values() if c.job_key[0] == run_id]
+            children = [c for c in self._children.values()
+                        if c.job_key[0] == run_id and endpoint_id in (None, c.job_key[1])]
             for child in children:
                 child.halted = True
         self._end(children)
@@ -197,13 +206,18 @@ class AgentDojoScheduler:
             self._launch(job)
 
     def _launch(self, job: dict):
-        """Start the job's runner if the job is still queued; a job with no pair to run is finished without one."""
+        """Start the job's runner if the job is still queued; a job with no pair to run is finished without one. A job
+        on a Lambda endpoint runs on its serving's tunnel URL, read before the store's lock; with none ready it is
+        paused with note lambda instead, and demand() is called once the lock is released (pre-flight F5)."""
+        endpoint_id = job["endpoint_id"]
+        on_lambda = is_lambda(self.ctx.app.endpoint(endpoint_id) or job)
+        current = self._current(endpoint_id) if on_lambda else None
         with self.ctx.app.lock:  # the compare-and-set: a pause or remove before this point wins
-            job = self._job(job["run_id"], job["endpoint_id"], job["suite"])
+            job = self._job(job["run_id"], endpoint_id, job["suite"])
             if job is None or job["status"] != "queued":
                 return
             with self._lock:
-                if (job["run_id"], job["endpoint_id"], job["suite"]) in self._children:
+                if (job["run_id"], endpoint_id, job["suite"]) in self._children:
                     return  # its last runner has not ended yet
             if not self.env.suites().get(job["suite"]):
                 return  # no task ids to make pairs from (the marker went away): it waits
@@ -211,15 +225,46 @@ class AgentDojoScheduler:
             if not pairs:
                 finish_job(self.ctx, job)
                 return
-            key = (self.ctx.secrets.get(job["secret"]) if job["secret"] else None) or ""
-            try:
-                child = self._spawn(job, pairs, key)
-            except Exception as e:  # noqa: BLE001  the job file, the log or the process could not be made
-                traceback.print_exc(file=sys.stderr)
-                self._set(job, key, status="failed", note="setup", detail="%s: %s" % (type(e).__name__, e))
+            if not on_lambda or current is not None:
+                self._start_runner(dict(job, base_url=current[1]) if on_lambda else job, pairs)
                 return
-            if child is not None:
-                self._set(job, status="running")
+            self._set(job, status="paused", note=NOTE_LAMBDA)  # no child: it waits for a ready serving
+        self._demand(endpoint_id)
+
+    def _start_runner(self, job: dict, pairs: List[list]):
+        """Spawn the job's runner and mark the job running; a job whose runner cannot be made fails with setup. Under
+        the store's lock."""
+        key = (self.ctx.secrets.get(job["secret"]) if job["secret"] else None) or ""
+        try:
+            child = self._spawn(job, pairs, key)
+        except Exception as e:  # noqa: BLE001  the job file, the log or the process could not be made
+            traceback.print_exc(file=sys.stderr)
+            self._set(job, key, status="failed", note="setup", detail="%s: %s" % (type(e).__name__, e))
+            return
+        if child is not None:
+            self._set(job, status="running")
+
+    def _current(self, endpoint_id: str) -> Optional[Tuple[str, str]]:
+        """The Lambda manager's (serving_id, tunnel URL) for the endpoint, None when it has no ready serving (or there
+        is no manager). Never under the store's lock or the scheduler's."""
+        mgr = getattr(self.ctx, "lambda_mgr", None)
+        return mgr.current(endpoint_id) if mgr is not None else None
+
+    def _demand(self, endpoint_id: str):
+        """A job of the endpoint was just paused with note lambda: ask the manager for a ready serving, with no lock
+        held (pre-flight F5). A refusal (needs_gpu, failed) gives the endpoint's waiting jobs lambda_failed (F20). A
+        serving that became ready between current() and the pause gave its on_ready before the pause, so "ready" queues
+        them again here; "preparing" leaves them to the coming on_ready, on_failed or on_lost."""
+        mgr = getattr(self.ctx, "lambda_mgr", None)
+        try:
+            state, reason = mgr.demand(endpoint_id) if mgr is not None else ("failed", "stopping")
+        except Exception:  # noqa: BLE001  told as a failure: the job must not wait for nothing
+            traceback.print_exc(file=sys.stderr)
+            state, reason = "failed", "error"
+        if state in ("needs_gpu", "failed"):
+            endpoint_failed(self.ctx, endpoint_id, reason or state)
+        elif state == "ready":
+            resume_endpoint(self.ctx, endpoint_id)
 
     def _job_file(self, job: dict, pairs: List[list], logdir: str) -> dict:
         """runner.py's job: llm has only class, model, base_url and extra_body, never the secret or a key."""

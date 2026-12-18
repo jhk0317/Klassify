@@ -26,7 +26,10 @@ of it is launched or retried, which its steps bound (R-P4-11a); a batch that wai
 a serving lost or unknown at its turn, a restart's reattach), which may take long, is LAMBDA_PAUSED and does not hold
 the queue. Lock order: ctx.app.lock, then
 the runner's cv, then the bench store. The manager is never called while holding ctx.batches.cv or ctx.app.lock (its
-methods write serving rows, and demand() may call Lambda), and lambda_uses, which the manager calls, takes neither.
+methods write serving rows, and demand() may call Lambda), and lambda_uses, which the manager calls, holds neither
+around anything but its own reads. The same callbacks move the endpoint's AgentDojo jobs (phase 4, Task 12), after
+the batches and with no lock held: on_lost pauses them with note lambda or lambda_gone and halts their runners,
+on_ready queues again those paused with lambda, on_failed gives those lambda_failed (agentdojo_runs).
 """
 import json
 import re
@@ -39,7 +42,7 @@ from bench.batch import BatchRunner, EndpointUnavailable, ToolHistory
 from bench.harness import ProviderError
 from bench.store import RESTARTED
 
-from . import endpoints, judgelog, seed
+from . import agentdojo_runs, endpoints, judgelog, seed
 from .lambda_provider import LambdaProvider
 from .sandbox_manager import DockerNotReady
 
@@ -60,6 +63,7 @@ LAMBDA_GONE = "Paused: the GPU instance is gone."
 LAMBDA_QUEUE = "Waiting: the batch ahead is preparing its GPU server."  # R-P4-11
 _LAMBDA_WAITING = (LAMBDA_PREP, LAMBDA_PAUSED)  # held until the manager's on_ready
 _SERVING_RECORD = ("instance_type", "gpu", "gpus", "region", "price_cents_per_hour", "driver", "compat")
+_AGENTDOJO_USES = ("queued", "running", "paused")  # the AgentDojo jobs that keep a serving of their endpoint in use
 
 
 class AppBatchRunner(BatchRunner):
@@ -577,17 +581,21 @@ def _sandbox_lost(ctx):
 # --- Lambda endpoints: the batch's turn, the holds and the manager's callbacks ---------------------------------------
 def lambda_uses(ctx, endpoint_id):
     """The manager's uses(endpoint_id): {"batches": the queued, running or paused batches whose slots name the endpoint,
-    "paused_only": whether every one of them is paused, "agentdojo": 0 (Task 12 counts its jobs)}. A held batch is a
-    paused one, so a serving it waits on is never ended as idle. The manager calls this from its monitor and its views,
-    so it takes no lock a caller of the manager may hold: one short read of the bench store, never ctx.batches.cv or
-    ctx.app.lock. The runner writes a batch's status to the store as it changes it; a moment's lag is harmless."""
+    "paused_only": whether every one of them is paused, "agentdojo": the AgentDojo jobs on the endpoint that are
+    queued, running or paused}. A held batch is a paused one, and a job waiting for its GPU server a paused one, so a
+    serving either waits on is never ended as idle. The manager calls this from its monitor and its views, so it takes
+    no lock a caller of the manager may hold: one short read of the bench store and one of the app store, each under
+    that store's own lock for the read only (the manager reads the app store the same way for probe_active just before),
+    never ctx.batches.cv, the AgentDojo scheduler's lock, or the app store's lock around anything else. The runner and
+    the scheduler write a status to the store as they change it; a moment's lag is harmless."""
     count = paused = 0
     for r in ctx.store._all("SELECT status, spec FROM batches WHERE status IN ('queued', 'running', 'paused')"):
         slots = (json.loads(r["spec"] or "null") or {}).get("slots") or []
         if any(s.get("provider") == endpoint_id for s in slots):
             count += 1
             paused += r["status"] == "paused"
-    return {"batches": count, "paused_only": count > 0 and paused == count, "agentdojo": 0}
+    jobs = sum(1 for j in ctx.app.agentdojo_jobs(endpoint_id=endpoint_id) if j["status"] in _AGENTDOJO_USES)
+    return {"batches": count, "paused_only": count > 0 and paused == count, "agentdojo": jobs}
 
 
 def _using(ctx, endpoint_id, where):
@@ -726,43 +734,64 @@ def _lambda_go(ctx, batch_id):
     _make_ready(ctx, batch_id)
 
 
+def _agentdojo_part(ctx, fn, *args):
+    """A Lambda callback's part for the endpoint's AgentDojo jobs (agentdojo_runs), run after the batches' part with no
+    lock held, whatever that part did; an error is logged, as the manager logs a callback's. It never calls the manager.
+    """
+    if ctx.agentdojo is not None:
+        _quietly(fn, ctx, *args)
+
+
 def _lambda_ready(ctx, endpoint_id):
     """on_ready: the batches held for the endpoint (LAMBDA_PREP, LAMBDA_PAUSED) go on once all their Lambda endpoints
-    are ready."""
-    for r in _using(ctx, endpoint_id, "status='paused'"):
-        if r["note"] in _LAMBDA_WAITING:
-            _lambda_go(ctx, r["batch_id"])
+    are ready, and its AgentDojo jobs that waited for it (note lambda) are queued again."""
+    try:
+        for r in _using(ctx, endpoint_id, "status='paused'"):
+            if r["note"] in _LAMBDA_WAITING:
+                _lambda_go(ctx, r["batch_id"])
+    finally:
+        _agentdojo_part(ctx, agentdojo_runs.resume_endpoint, endpoint_id)
 
 
 def _lambda_lost(ctx, endpoint_id, code):
     """on_lost. "paused": the tunnel or vLLM stopped answering and a reconnect follows: the running batch on it pauses
     with LAMBDA_PAUSED; the runs it cut off are not stored and start over. "gone": the serving ended (its instance is
     gone, or the user, abort or quit ended it): that batch, the queued ones on it (LAMBDA_QUEUE ones included) and
-    those held for it get LAMBDA_GONE and wait for the user's resume (F6)."""
+    those held for it get LAMBDA_GONE and wait for the user's resume (F6). The endpoint's AgentDojo jobs pause the same
+    way, with note lambda or lambda_gone, and their runners are halted (agentdojo_runs.pause_endpoint)."""
     gone = code == "gone"
-    with ctx.batches.cv:
-        cur = ctx.batches.cur
-        ids = [cur.id] if cur is not None and cur.status == "running" and endpoint_id in lambda_endpoint_ids(cur.spec) else []
-        if gone:  # a batch waiting behind another's GPU preparation (LAMBDA_QUEUE) counts as a queued one
-            for r in _using(ctx, endpoint_id, "status IN ('queued', 'paused')"):
-                waits = r["status"] == "queued" or r["note"] in _LAMBDA_WAITING or r["note"] == LAMBDA_QUEUE
-                if waits and r["batch_id"] not in ids:
-                    ids.append(r["batch_id"])
-        for bid in ids:
-            if _status(ctx, bid, ctx.store.batch(bid)["status"]) in ("queued", "running"):
-                ctx.batches.control(bid, "pause")
-            ctx.store.update_batch(bid, note=LAMBDA_GONE if gone else LAMBDA_PAUSED)
-        _release_queue(ctx)
+    try:
+        with ctx.batches.cv:
+            cur = ctx.batches.cur
+            on_it = cur is not None and cur.status == "running" and endpoint_id in lambda_endpoint_ids(cur.spec)
+            ids = [cur.id] if on_it else []
+            if gone:  # a batch waiting behind another's GPU preparation (LAMBDA_QUEUE) counts as a queued one
+                for r in _using(ctx, endpoint_id, "status IN ('queued', 'paused')"):
+                    waits = r["status"] == "queued" or r["note"] in _LAMBDA_WAITING or r["note"] == LAMBDA_QUEUE
+                    if waits and r["batch_id"] not in ids:
+                        ids.append(r["batch_id"])
+            for bid in ids:
+                if _status(ctx, bid, ctx.store.batch(bid)["status"]) in ("queued", "running"):
+                    ctx.batches.control(bid, "pause")
+                ctx.store.update_batch(bid, note=LAMBDA_GONE if gone else LAMBDA_PAUSED)
+            _release_queue(ctx)
+    finally:
+        _agentdojo_part(ctx, agentdojo_runs.pause_endpoint, endpoint_id,
+                        agentdojo_runs.NOTE_LAMBDA_GONE if gone else agentdojo_runs.NOTE_LAMBDA)
 
 
 def _lambda_failed(ctx, endpoint_id, reason):
     """on_failed: a launch step or a reconnect failed, or the boot stalled. The batches held for the endpoint get
-    LAMBDA_PREP_FAILED and the reason, and wait for the user (다시 띄우기 resumes them, which retries)."""
-    with ctx.batches.cv:
-        for r in _using(ctx, endpoint_id, "status='paused'"):
-            if r["note"] in _LAMBDA_WAITING:
-                ctx.store.update_batch(r["batch_id"], note=LAMBDA_PREP_FAILED + (reason or "other"))
-        _release_queue(ctx)
+    LAMBDA_PREP_FAILED and the reason, and wait for the user (다시 띄우기 resumes them, which retries); its AgentDojo
+    jobs that waited for it get lambda_failed (F20), and wait for the user's 이어서 돌리기, which asks for it again."""
+    try:
+        with ctx.batches.cv:
+            for r in _using(ctx, endpoint_id, "status='paused'"):
+                if r["note"] in _LAMBDA_WAITING:
+                    ctx.store.update_batch(r["batch_id"], note=LAMBDA_PREP_FAILED + (reason or "other"))
+            _release_queue(ctx)
+    finally:
+        _agentdojo_part(ctx, agentdojo_runs.endpoint_failed, endpoint_id, reason)
 
 
 def lambda_launched(ctx, endpoint_id):
