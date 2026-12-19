@@ -21,6 +21,7 @@ import importlib
 import json
 import os
 import secrets
+import socketserver
 import sys
 import threading
 import time
@@ -287,6 +288,10 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
+
+    def server_bind(self):  # HTTPServer's would look up our own name in DNS, which can stall for seconds (as fakenet's)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def load_secret(path):
